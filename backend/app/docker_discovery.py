@@ -42,6 +42,8 @@ _APPOPS_BEARER = re.compile(r"[0-9a-f]{64}")
 
 ALLOWED_SCHEMES = {"unix", "tcp", "http", "https"}
 _RELATION_ENV = re.compile(r"(URL|HOST|HOSTNAME|ADDRESS|ENDPOINT|DSN|DATABASE|REDIS|POSTGRES|MYSQL|MONGO|BROKER|UPSTREAM|S3|STORAGE)", re.IGNORECASE)
+_ENDPOINT_ENV = re.compile(r"(?:URLS?|HOST(?:[_-]?NAME)?S?|ADDRESS(?:ES)?|ADDR|ENDPOINTS?|DSN|SERVER)$", re.IGNORECASE)
+_NON_ENDPOINT_ENV = re.compile(r"[_-](?:USER(?:NAME)?|PROVIDER|DRIVER|PORT)$", re.IGNORECASE)
 _SECRET_ENV = re.compile(r"(PASSWORD|PASSWD|SECRET|TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|AUTHORIZATION|BEARER)", re.IGNORECASE)
 _SECRET_LABEL = re.compile(
     r"(PASSWORD|PASSWD|SECRET|TOKEN|(?:API|ACCESS|PRIVATE|SIGNING|ENCRYPTION)[_-]?KEY|"
@@ -315,6 +317,10 @@ def safe_environment_evidence(env: list[str]) -> list[str]:
         name, separator, value = entry.partition("=")
         if not separator or not value or _SECRET_ENV.search(name) or not _RELATION_ENV.search(name):
             continue
+        # A database username, driver or provider can look like a hostname.
+        # Bare values need an endpoint key. A URI can also identify an endpoint.
+        if _NON_ENDPOINT_ENV.search(name) or ("://" not in value and not _ENDPOINT_ENV.search(name)):
+            continue
         try:
             parsed = urlparse(value if "://" in value else f"//{value}")
             hostname = parsed.hostname
@@ -375,14 +381,14 @@ def _appops_inventory(appops_url: str | None) -> AppOpsInventory:
         mappings = _appops_read(appops_url, "mappings")
         apps = _appops_read(appops_url, "apps")
         if not isinstance(mappings, list) or not isinstance(apps, list):
-            raise ValueError("AppOps-inventaris heeft een ongeldig formaat")
+            return AppOpsInventory({}, False, "AppOps-inventaris heeft een ongeldig formaat")
     except httpx.HTTPStatusError as exc:
         return AppOpsInventory({}, False, f"AppOps-inventaris niet beschikbaar: HTTP {exc.response.status_code}")
     except (httpx.HTTPError, OSError, ValueError) as exc:
         return AppOpsInventory({}, False, f"AppOps-inventaris niet beschikbaar: {type(exc).__name__}")
     app_by_id = {str(item.get("id")): item for item in apps if isinstance(item, dict)}
     result: dict[str, AppOpsInfo] = {}
-    for mapping in mappings if isinstance(mappings, list) else []:
+    for mapping in mappings:
         if not isinstance(mapping, dict):
             continue
         container = str(mapping.get("containerName") or "")

@@ -46,10 +46,10 @@ type TopologyCommandBarProps = {
   applications: string[];
   environments: string[];
   activeFilters: Array<{ label: string; value: string; clear: () => void }>;
-  onFit: () => void;
-  onArrange: () => void;
+  onFit?: () => void;
+  onArrange?: () => void;
   inspectorOpen: boolean;
-  onToggleInspector: () => void;
+  onToggleInspector?: () => void;
 };
 
 export function TopologyCommandBar({
@@ -178,9 +178,9 @@ export function TopologyCommandBar({
             <label>Levenscyclus<select aria-label="Topologie filteren op levenscyclus" value={lifecycleFilter} onChange={(event) => setLifecycleFilter(event.target.value)}><option value="all">Alle levenscycli</option>{["active", "missing", "stale", "retired", "ignored"].map((item) => <option key={item} value={item}>{lifecycleText(item)}</option>)}</select></label>
           </div>
         </details>
-        <button className="ghost compact-button" onClick={onFit}>Passend</button>
-        <button className="ghost compact-button" onClick={onArrange}>Schikken</button>
-        <button className="ghost compact-button" onClick={onToggleInspector}>{inspectorOpen ? "Details verbergen" : "Details"}</button>
+        {onFit && <button className="ghost compact-button" onClick={onFit}>Passend</button>}
+        {onArrange && <button className="ghost compact-button" onClick={onArrange}>Schikken</button>}
+        <button className="ghost compact-button" disabled={!onToggleInspector} onClick={onToggleInspector}>{inspectorOpen ? "Details verbergen" : "Details"}</button>
       </div>
       {activeFilters
         .filter((item) => item.value !== "all")

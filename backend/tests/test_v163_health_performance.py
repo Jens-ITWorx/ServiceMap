@@ -20,7 +20,6 @@ from fastapi.testclient import TestClient
 
 from app import main as main_module
 from app.discovery_store import DiscoveryStore
-
 from app.health import SEVERITY, status_maps, topology_health
 from app.incidents import incident_overview, sync_incidents
 from app.models import (

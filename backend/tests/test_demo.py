@@ -2,7 +2,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-
 from fastapi.testclient import TestClient
 
 from app import main as main_module
@@ -119,6 +118,29 @@ def test_demo_seeds_topology_health_history_availability_and_incident(tmp_path: 
     assert availability["uptime_percent"] < 100
     assert availability["down_checks"] == 2
     assert store.demo_active() is True
+
+
+def test_reopened_demo_keeps_seeded_health_and_availability(tmp_path: Path) -> None:
+    store, client = _client(tmp_path)
+    store.activate_demo(*build_demo_records(datetime(2020, 1, 1, tzinfo=UTC)))
+    main_module.store = Store(str(store.path))
+    assert main_module.run_maintenance() == {}
+    assert client.post("/api/v1/maintenance/prune?retention_days=1").json() == {"deleted_probe_results": 0}
+
+    state = client.get("/api/v1/demo").json()
+    assert state["root_cause_service_name"] == DEMO_ROOT_CAUSE_NAME
+    assert state["affected_count"] == 5
+    snapshots = client.get("/api/v1/services").json()
+    assert sorted(item["effective_status"] for item in snapshots) == sorted(
+        ["down"] + ["degraded"] * 5 + ["healthy"] * 3
+    )
+    postgres = next(item for item in snapshots if item["service"]["id"] == state["root_cause_service_id"])
+    assert postgres["availability_24h"]["total_checks"] == 24
+    path = f"/api/v1/services/{state['root_cause_service_id']}"
+    assert client.get(f"{path}/availability").json()["total_checks"] == 24
+    resolution = client.get(f"{path}/evidence").json()
+    assert resolution["status"] == "down"
+    assert sum(item["freshness"] == "fresh" for item in resolution["evidence"]) == 1
 
 
 def test_demo_reset_is_deterministic_and_exit_restores_topology_and_probes(tmp_path: Path) -> None:

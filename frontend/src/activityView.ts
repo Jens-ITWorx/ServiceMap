@@ -45,10 +45,11 @@ export function eventMeta(type: string): { label: string; tone: ActivityTone } {
 
 export function dayLabel(date: Date, now: Date = new Date()): string {
   const today = dayKey(now);
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (dayKey(date) === today) return "Vandaag";
-  if (dayKey(date) === dayKey(yesterday)) return "Gisteren";
+  const eventDay = dayKey(date);
+  if (eventDay === today) return "Vandaag";
+  // Compare Brussels calendar dates at UTC midnight so DST and the viewer's
+  // local time zone cannot change the distance between adjacent dates.
+  if (Date.parse(today + "T00:00:00Z") - Date.parse(eventDay + "T00:00:00Z") === 86_400_000) return "Gisteren";
   return formatDay(date);
 }
 

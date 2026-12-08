@@ -103,7 +103,7 @@ export function semanticTopologyGraph(
               (id) => applicationById.get(id)?.component_ids ?? [],
             ),
             nodeKind: "domain",
-            explanation: `${domain.resolved_application_count}/${domain.application_count} opgelost · ${domain.unresolved_application_count} onopgelost${domain.incident_count ? ` · ${domain.incident_count} incident` : ""}`,
+            explanation: `${domain.resolved_application_count}/${domain.application_count} beoordeeld · ${domain.unresolved_application_count} zonder bewijs${domain.incident_count ? ` · ${domain.incident_count} incident` : ""}`,
           },
           className: `service-node domain-node status-${domain.status}`,
         }))

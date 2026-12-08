@@ -93,6 +93,27 @@ def test_overview_counts_only_visible_services(tmp_path: Path) -> None:
     assert client.get("/api/v1/overview").json()["total_services"] == 1
 
 
+def test_inventory_compression_preserves_read_contract(tmp_path: Path) -> None:
+    main_module.store = Store(str(tmp_path / "servicemap.db"))
+    client = TestClient(main_module.app)
+    for index in range(8):
+        response = client.post(
+            "/api/v1/services",
+            json={"name": f"Service {index}", "kind": "tcp", "host": "localhost", "port": 8000},
+        )
+        assert response.status_code == 201
+    inventory = "/api/v1/services"
+    compressed = client.get(inventory, headers={"Accept-Encoding": "gzip, br"})
+    plain = client.get(inventory, headers={"Accept-Encoding": "gzip;q=0, identity"})
+    assert compressed.headers["content-encoding"] == "gzip"
+    assert "content-encoding" not in plain.headers
+    assert int(compressed.headers["content-length"]) < len(plain.content)
+    for response in (compressed, plain):
+        assert "Accept-Encoding" in response.headers["vary"]
+        assert len(response.json()) == 8
+    assert [row["service"] for row in compressed.json()] == [row["service"] for row in plain.json()]
+
+
 def test_config_import_endpoint_loads_validated_graph(tmp_path: Path) -> None:
     main_module.store = Store(str(tmp_path / "servicemap.db"))
     client = TestClient(main_module.app)

@@ -64,6 +64,15 @@ test("Explore demo exposes evidence-backed root cause and reset-safe exit", asyn
     affected_count: 5,
   });
 
+  const overviewLink = await page.context().newPage();
+  try {
+    await overviewLink.goto("/#/overview");
+    await expect(overviewLink.getByRole("progressbar", { name: "Services met actueel gezondheidsbewijs" })).toBeVisible();
+    await expect(overviewLink).toHaveURL(/#\/overview$/);
+  } finally {
+    await overviewLink.close();
+  }
+
   const demoServicesResponse = await request.get("/api/v1/services");
   expect(demoServicesResponse.ok()).toBeTruthy();
   const demoServices: ServiceSnapshot[] = await demoServicesResponse.json();
@@ -111,9 +120,15 @@ test("Explore demo exposes evidence-backed root cause and reset-safe exit", asyn
   const workspaces = page.getByRole("navigation", { name: "ServiceMap-werkruimtes" });
   await workspaces.getByRole("button", { name: "Overzicht" }).click();
   await expect(page.getByRole("heading", { name: "9/9 met actueel gezondheidsbewijs" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Onopgeloste nakijken" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Onopgeloste services bekijken" })).toBeDisabled();
   await page.locator(".overview-lead").getByRole("button", { name: /1 uitgevallen/i }).click();
   await expect(page.getByRole("combobox", { name: "Status", exact: true })).toHaveValue("down");
+  const failedService = page.locator(".service-table-row");
+  await expect(failedService).toHaveCount(1);
+  await expect(failedService).toContainText("PostgreSQL");
+  await failedService.click();
+  await expect(page.getByRole("complementary", { name: "Servicedetails" })
+    .getByRole("heading", { name: "PostgreSQL" })).toBeVisible();
   await workspaces.getByRole("button", { name: "Incidenten" }).click();
   await expect(
     page.getByRole("heading", { name: "Actieve en eerdere incidenten" }),

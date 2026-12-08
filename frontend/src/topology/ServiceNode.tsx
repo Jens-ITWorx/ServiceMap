@@ -58,7 +58,7 @@ export function ServiceNodeView({ data }: NodeProps<ServiceNode>) {
     kind === "domain"
       ? factChips(data.explanation)
       : kind === "application"
-        ? [`${data.monitoredComponents ?? 0} opgelost`, `${data.unmonitoredComponents ?? 0} onopgelost`]
+        ? [`${data.monitoredComponents ?? 0} beoordeeld`, `${data.unmonitoredComponents ?? 0} zonder bewijs`]
         : [
             ...(data.latency != null ? [`${data.latency} ms`] : []),
             `${data.dependencyCount} ${data.dependencyCount === 1 ? "afhankelijkheid" : "afhankelijkheden"}`,

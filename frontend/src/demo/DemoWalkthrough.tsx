@@ -45,7 +45,7 @@ export function DemoWalkthrough({
         </span>
         <strong>{current.title}</strong>
         <p>
-          {current.description} PostgreSQL is de waarschijnlijke hoofdoorzaak; het raakt{" "}
+          {current.description} Bij de start van het scenario trof de PostgreSQL-storing{" "}
           {affectedCount} afhankelijke services.
         </p>
       </div>

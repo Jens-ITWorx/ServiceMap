@@ -81,7 +81,7 @@ import { TopologyCommandBar } from "./topology/TopologyCommandBar";
 import { GraphListView, nodeAriaLabel } from "./topology/GraphListView";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { StatusIcon } from "./components/StatusIcon";
-import { PANEL_LABELS, criticalityText, formatDateTime, formatNumber, formatTime, modeText, providerHealthText, providerText, statusText } from "./labels";
+import { PANEL_LABELS, PROBE_SOURCE_LABELS, runtimeText, criticalityText, formatDateTime, formatNumber, formatTime, modeText, providerHealthText, providerText, statusText } from "./labels";
 import { eventMeta, groupActivity, timeOf } from "./activityView";
 import { ActionsMenu } from "./components/ActionsMenu";
 import {
@@ -105,6 +105,7 @@ import {
   Server,
   Settings,
   Siren,
+  SlidersHorizontal,
   Wrench,
   X,
   Zap,
@@ -268,10 +269,15 @@ export default function App() {
   const [changeLimit, setChangeLimit] = useState(30);
   const [reconcileConfirm, setReconcileConfirm] = useState(false);
   const [panel, setPanel] = useState<Panel>(initialUrl.panel);
+  useEffect(() => {
+    document.title = `${PANEL_LABELS[panel]} | ServiceMap`;
+  }, [panel]);
   const [form, setForm] = useState<ServiceForm>(emptyForm);
   const [editingId, setEditingId] = useState<string | null>(null);
   // Management: hidden services, bulk selection, maintenance windows, notes.
   const [showHidden, setShowHidden] = useState(false);
+  const showHiddenRef = useRef(showHidden);
+  useEffect(() => { showHiddenRef.current = showHidden; }, [showHidden]);
   const [hiddenSnapshots, setHiddenSnapshots] = useState<ServiceSnapshot[]>([]);
   const [bulkSelection, setBulkSelection] = useState<string[]>([]);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -339,7 +345,16 @@ export default function App() {
     null,
   );
   const [editMode, setEditMode] = useState(false);
-  const [graphListView, setGraphListView] = useState(false);
+  const [graphListPreference, setGraphListView] = useState<boolean | null>(null);
+  const [compactWidth] = useState(() => window.matchMedia?.("(max-width: 760px)"));
+  const [compactViewport, setCompactViewport] = useState(compactWidth?.matches ?? false);
+  useEffect(() => {
+    const updateWidth = (event: MediaQueryListEvent) => setCompactViewport(event.matches);
+    compactWidth?.addEventListener("change", updateWidth);
+    return () => compactWidth?.removeEventListener("change", updateWidth);
+  }, [compactWidth]);
+  const graphListView = graphListPreference ?? (compactViewport && services.length > 32);
+  const [tableFiltersOpen, setTableFiltersOpen] = useState(false);
   const mainRef = useRef<HTMLElement | null>(null);
   const [showMiniMap, setShowMiniMap] = useState(false);
   const [edgeEvidence, setEdgeEvidence] = useState<RelationEvidence[]>([]);
@@ -407,6 +422,12 @@ export default function App() {
     null,
   );
   const sidePanelRef = useRef<HTMLElement | null>(null);
+  const serviceDrawerRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (panel === "services" && (selectedId || formOpen) && window.matchMedia("(max-width: 1120px)").matches) {
+      serviceDrawerRef.current?.focus();
+    }
+  }, [panel, selectedId, formOpen]);
   const demoFocusApplied = useRef(false);
   const [layoutPositions, setLayoutPositions] = useState<
     Record<string, { x: number; y: number }>
@@ -478,7 +499,7 @@ export default function App() {
         ]);
       setServices(nextServices);
       setSelectedId((current) =>
-        current && !nextServices.some((item) => item.service.id === current)
+        current && !showHiddenRef.current && !nextServices.some((item) => item.service.id === current)
           ? null
           : current,
       );
@@ -487,11 +508,13 @@ export default function App() {
       if (!nextDemo.active) {
         demoFocusApplied.current = false;
       } else if (!demoFocusApplied.current && nextDemo.root_cause_service_id) {
-        setSelectedId(nextDemo.root_cause_service_id);
-        setPanel("topology");
+        // A shared workspace, selection or filter takes precedence over the demo landing view.
+        if (!window.location.hash || window.location.hash === "#/topology") {
+          setSelectedId(nextDemo.root_cause_service_id);
+        }
         demoFocusApplied.current = true;
       }
-      if (!nextDemo.active && nextIncident.candidates[0]) {
+      if (!nextDemo.active && nextIncident.candidates[0] && window.location.hash === "#/topology") {
         setSelectedId((current) => current ?? nextIncident.candidates[0].service_id);
       }
       setOverview(nextOverview);
@@ -754,7 +777,7 @@ export default function App() {
           `${snapshot.service.name} ${snapshot.service.description ?? ""} ${snapshot.service.tags.join(" ")}`.toLowerCase();
         return (
           (!search || name.includes(needle)) &&
-          matchesStatusFilter(effectiveStatus(snapshot), statusFilter) &&
+          matchesStatusFilter(statusFilter === "unresolved" ? snapshot.direct_status ?? "unknown" : effectiveStatus(snapshot), statusFilter) &&
           matchesAttributeFilters(snapshot)
         );
       });
@@ -774,7 +797,9 @@ export default function App() {
     void api
       .listServices(true)
       .then((list) => {
-        if (active) setHiddenSnapshots(list);
+        if (!active) return;
+        setHiddenSnapshots(list);
+        setSelectedId((current) => current && !list.some((item) => item.service.id === current) ? null : current);
       })
       .catch(() => undefined);
     return () => {
@@ -1093,7 +1118,8 @@ export default function App() {
   }
 
   const selected =
-    services.find((item) => item.service.id === selectedId) ?? null;
+    serviceById.get(selectedId ?? "") ??
+    (showHidden && panel === "services" ? hiddenSnapshots.find((item) => item.service.id === selectedId) : null) ?? null;
   const hasCurrentHistory = Boolean(
     selectedId && historyServiceId === selectedId,
   );
@@ -1116,29 +1142,11 @@ export default function App() {
       ),
     [services],
   );
-  const monitoredCount = useMemo(
-    () =>
-      services.filter((item) =>
-        ["active_probe", "docker_health", "appops_observation", "observed"].includes(
-          item.service.monitoring_state,
-        ),
-      ).length,
+  const unresolvedComponentCount = useMemo(
+    () => services.filter((item) => matchesStatusFilter(item.direct_status ?? "unknown", "unresolved")).length,
     [services],
   );
-  const resolvedComponentCount = useMemo(
-    () =>
-      semanticTopology?.components.filter(
-        (item) => !["unknown", "unmonitored"].includes(item.direct_status),
-      ).length ?? monitoredCount,
-    [monitoredCount, semanticTopology],
-  );
-  const unresolvedComponentCount = useMemo(
-    () =>
-      semanticTopology?.components.filter((item) =>
-        ["unknown", "unmonitored"].includes(item.direct_status),
-      ).length ?? Math.max(0, services.length - monitoredCount),
-    [monitoredCount, semanticTopology, services.length],
-  );
+  const resolvedComponentCount = services.length - unresolvedComponentCount;
   const coverageCounts = useMemo(
     () =>
       services.reduce<Record<string, number>>((result, item) => {
@@ -1216,6 +1224,8 @@ export default function App() {
     topologyMode,
     focusMode,
     blastRadius,
+    graphListView,
+    Boolean(semanticGraph),
     Boolean(demo?.active),
   ]);
   const layoutReady =
@@ -1227,6 +1237,7 @@ export default function App() {
     const frame = window.requestAnimationFrame(() =>
       flowInstance.current?.fitView({
         padding: 0.16,
+        maxZoom: 1,
         duration: demo?.active ? 240 : 0,
       }),
     );
@@ -2014,6 +2025,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
   };
 
   // ---- bulk actions ---------------------------------------------------------
+  const selectedTableServices = tableServices.filter((item) => bulkSelection.includes(item.service.id));
   const toggleBulk = (serviceId: string) =>
     setBulkSelection((current) =>
       current.includes(serviceId)
@@ -2025,11 +2037,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
     action: (snapshot: ServiceSnapshot) => Promise<unknown>,
     confirmText?: string,
   ) => {
-    const targets = [...services, ...hiddenSnapshots].filter(
-      (item, index, list) =>
-        bulkSelection.includes(item.service.id) &&
-        list.findIndex((other) => other.service.id === item.service.id) === index,
-    );
+    const targets = selectedTableServices;
     if (!targets.length) return;
     if (confirmText && !window.confirm(confirmText.replace("{n}", String(targets.length)))) return;
     clearMessages();
@@ -2431,7 +2439,11 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           </section>
         ))}
       </div>
-      {!activityEvents.length && !activityBusy && <p className="muted">Geen gebeurtenissen geregistreerd.</p>}
+      {!activityEvents.length && (
+        <p className="muted" role="status">
+          {activityBusy ? "Gebeurtenissen laden…" : activityFamily ? "Geen gebeurtenissen van dit type." : "Geen gebeurtenissen geregistreerd."}
+        </p>
+      )}
       {!activityExhausted && activityEvents.length > 0 && (
         <button className="ghost" disabled={activityBusy} onClick={() => void loadActivity(true)}>
           {activityBusy ? "Laden…" : "Oudere gebeurtenissen laden"}
@@ -2629,7 +2641,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               <dt>Bewaking</dt>
               <dd>
                 {selected.service.monitoring_state.replace("_", " ")} ·{" "}
-                {selected.service.probe_source.replace("_", " ")}
+                {PROBE_SOURCE_LABELS[selected.service.probe_source] ?? selected.service.probe_source}
               </dd>
             </div>
             <div>
@@ -2642,9 +2654,9 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             <div>
               <dt>Runtime</dt>
               <dd>
-                {selected.service.runtime_state ?? "—"}
+                {selected.service.runtime_state ? runtimeText(selected.service.runtime_state) : "—"}
                 {selected.service.runtime_health
-                  ? ` · ${selected.service.monitoring_state === "appops_observation" ? "AppOps" : "Docker"} ${selected.service.runtime_health}`
+                  ? ` · ${selected.service.monitoring_state === "appops_observation" ? "AppOps" : "Docker"} ${runtimeText(selected.service.runtime_health)}`
                   : ""}
               </dd>
             </div>
@@ -3227,6 +3239,20 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
     </details>
   );
 
+  const resetServiceFilters = (status: FilterStatus) => {
+    for (const filter of activeTopologyFilters) filter.clear();
+    setStatusFilter(status);
+    setSearch("");
+    setGroupFilter("all");
+    setShowHidden(false);
+    setBulkSelection([]);
+  };
+  const openOverviewServices = (status: FilterStatus) => {
+    resetServiceFilters(status);
+    setSelectedId(null);
+    resetForm();
+    setPanel("services");
+  };
   const renderOverview = () => (
     <div className="overview-grid">
       <section className="panel-section overview-lead">
@@ -3242,19 +3268,23 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             : "Een compact beeld van de echte infrastructuurtopologie, gezondheidsbewijs en actieve incidenten."}
         </p>
         <div className="summary-cards">
-          <button onClick={() => { setStatusFilter("all"); setPanel("services"); }}>
+          <button onClick={() => openOverviewServices("all")}>
+            <Server className="summary-icon" size={17} aria-hidden="true" />
             <strong>{services.length}</strong>
             <span>zichtbare services</span>
           </button>
-          <button className="status-healthy" onClick={() => { setStatusFilter("healthy"); setPanel("services"); }}>
+          <button className="status-healthy" onClick={() => openOverviewServices("healthy")}>
+            <CircleCheck className="summary-icon" size={17} aria-hidden="true" />
             <strong>{counts.healthy ?? 0}</strong>
             <span>gezond</span>
           </button>
-          <button className="status-degraded" onClick={() => { setStatusFilter("degraded"); setPanel("services"); }}>
+          <button className="status-degraded" onClick={() => openOverviewServices("degraded")}>
+            <Activity className="summary-icon" size={17} aria-hidden="true" />
             <strong>{counts.degraded ?? 0}</strong>
             <span>verminderd</span>
           </button>
-          <button className="status-down" onClick={() => { setStatusFilter("down"); setPanel("services"); }}>
+          <button className="status-down" onClick={() => openOverviewServices("down")}>
+            <Siren className="summary-icon" size={17} aria-hidden="true" />
             <strong>{counts.down ?? 0}</strong>
             <span>uitgevallen</span>
           </button>
@@ -3296,7 +3326,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           </div>
         ) : (
           <p className="muted compact">
-            Gezonde afhankelijkheidsgrafiek. Gebeurtenissen verschijnen hier zodra de status wijzigt.
+            Er is momenteel geen hoofdoorzaak vastgesteld.
           </p>
         )}
       </section>
@@ -3312,16 +3342,16 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           </div>
           <button
             className="ghost"
-            onClick={() => {
-              setStatusFilter("unresolved");
-              setMonitoringFilter("all");
-              setPanel("services");
-            }}
+            onClick={() => openOverviewServices("unresolved")}
             disabled={unresolvedComponentCount === 0}
           >
-            Onopgeloste nakijken
+            Onopgeloste services bekijken
           </button>
         </div>
+        {services.length > 0 && (
+          <progress className="coverage-meter" value={resolvedComponentCount} max={services.length}
+            aria-label="Services met actueel gezondheidsbewijs" />
+        )}
         <div className="coverage-breakdown">
           {(
             [
@@ -3520,10 +3550,18 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
   // Latency and 24h columns only earn their space when some service has a
   // current network probe; otherwise every cell would read "—".
   const tableHasMetrics = tableServices.some((item) => hasCurrentNetworkProbe(item) || item.latest_probe);
+  const openNewService = () => {
+    resetForm();
+    setSelectedId(null);
+    setFormOpen(true);
+    setPanel("services");
+  };
+  const tableFilterCount = activeTopologyFilters.filter((filter) => filter.value !== "all").length
+    + Number(groupFilter !== "all") + Number(showHidden);
   const renderServicesTable = () => (
     <div className="services-workspace">
       <section className="panel-section table-panel">
-        <div className="table-toolbar">
+        <div className={`table-toolbar${tableFiltersOpen ? " filters-expanded" : ""}`}>
           <label className="search-field">
             Zoeken
             <input
@@ -3532,12 +3570,18 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               placeholder="Naam, tag of beschrijving"
             />
           </label>
+          <button className="ghost table-filter-toggle" type="button" aria-expanded={tableFiltersOpen}
+            onClick={() => setTableFiltersOpen(!tableFiltersOpen)}>
+            <SlidersHorizontal size={15} aria-hidden="true" /> Filters
+            {tableFilterCount > 0 && ` (${tableFilterCount})`}
+          </button>
           <label className="checkbox-field">
             <input
               type="checkbox"
               checked={showHidden}
               onChange={(event) => {
                 setShowHidden(event.target.checked);
+                if (!event.target.checked && selectedId && !serviceById.has(selectedId)) setSelectedId(null);
                 setBulkSelection([]);
               }}
             />
@@ -3635,21 +3679,22 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               )}
             </select>
           </label>
+          {tableFilterCount > 0 && (
+            <button className="ghost clear-table-filters" type="button" onClick={() => resetServiceFilters("all")}>
+              Filters wissen
+            </button>
+          )}
           <button className="primary toolbar-end"
             type="button"
-            onClick={() => {
-              resetForm();
-              setSelectedId(null);
-              setFormOpen(true);
-            }}
+            onClick={openNewService}
           >
             <Plus size={16} aria-hidden="true" />
             Service toevoegen
           </button>
         </div>
-        {bulkSelection.length > 0 && (
+        {selectedTableServices.length > 0 && (
           <div className="bulk-bar" role="region" aria-label="Bulkacties">
-            <strong>{bulkSelection.length} geselecteerd</strong>
+            <strong>{selectedTableServices.length} geselecteerd</strong>
             <button
               className="ghost compact-button"
               disabled={bulkBusy}
@@ -3722,12 +3767,14 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           <div className="service-row-wrap">
           <input
             type="checkbox"
+            id="select-all-services"
             aria-label="Alle getoonde services selecteren"
             checked={tableServices.length > 0 && tableServices.every((item) => bulkSelection.includes(item.service.id))}
             onChange={(event) =>
               setBulkSelection(event.target.checked ? tableServices.map((item) => item.service.id) : [])
             }
           />
+          <label htmlFor="select-all-services" className="mobile-selection-label">Alle getoonde services selecteren</label>
           <div className="service-table-head">
             <span>Service</span>
             <span>Applicatie</span>
@@ -3762,28 +3809,34 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
                 </small>
               </span>
               <span>
+                <span className="mobile-cell-label">Applicatie</span>
                 {item.service.application ?? item.service.group ?? "—"}
               </span>
               <span>
-                {item.service.runtime_state ?? "—"}
+                <span className="mobile-cell-label">Runtime</span>
+                {item.service.runtime_state ? runtimeText(item.service.runtime_state) : "—"}
                 {item.service.runtime_health
-                  ? ` · ${item.service.runtime_health}`
+                  ? ` · ${runtimeText(item.service.runtime_health)}`
                   : ""}
               </span>
               <span className="monitoring-cell">
+                <span className="mobile-cell-label">Bewaking</span>
                 {monitoringLabel(item.service.monitoring_state)}
-                <small>{item.service.probe_source.replace("_", " ")}</small>
+                <small>{PROBE_SOURCE_LABELS[item.service.probe_source] ?? item.service.probe_source}</small>
               </span>
               <span className={`status-${effectiveStatus(item)}`}>
+                <span className="mobile-cell-label">Gezondheid</span>
                 <StatusIcon status={effectiveStatus(item)} />{" "}
                 {statusLabel(effectiveStatus(item))}
               </span>
               <span>
+                <span className="mobile-cell-label">Latentie</span>
                 {hasCurrentNetworkProbe(item) && item.latest_probe?.latency_ms != null
                   ? `${item.latest_probe.latency_ms} ms`
                   : "—"}
               </span>
               <span>
+                <span className="mobile-cell-label">Beschikbaarheid (24u)</span>
                 {hasCurrentNetworkProbe(item) && item.availability_24h?.uptime_percent != null
                   ? `${formatNumber(item.availability_24h.uptime_percent, 1)}%`
                   : item.latest_probe
@@ -3810,7 +3863,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
         </div>
       </section>
       {(selected || formOpen) && (
-        <aside className="service-drawer" aria-label="Servicedetails">
+        <aside ref={serviceDrawerRef} className="service-drawer" aria-label="Servicedetails" tabIndex={-1}>
           <div className="drawer-header">
             <span className="eyebrow">Servicedetails</span>
             <button
@@ -3839,9 +3892,8 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           <span className="eyebrow">Productie-infrastructuur</span>
           <h2>Ontdek de echte omgeving</h2>
           <p className="muted compact">
-            Read-only discovery inspects Docker metadata and optional AppOps
-            enrichment. A run records observations and suggestions; it does not
-            change the canonical topology until you explicitly reconcile it.
+            Detectie leest containergegevens uit Docker en vult ze aan met AppOps als dit is ingesteld.
+            Bekijk de gevonden services en relaties en kies welke je wilt overnemen.
           </p>
           <div className="field-row">
             <label>
@@ -3891,7 +3943,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           {discoveryRun && (
             <div className="discovery-summary">
               <div>
-                <strong>{discoveryRun.status}</strong>
+                <strong>{{ idle: "Gereed", discovering: "Zoeken", reconciling: "Verwerken", completed: "Voltooid", failed: "Mislukt" }[discoveryRun.status]}</strong>
                 <span>laatste run</span>
               </div>
               <div>
@@ -3913,7 +3965,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             </div>
           )}
           <div className="discovery-callout">
-            <strong>De canonieke topologie is bewust.</strong>
+            <strong>Wijzigingen beoordelen</strong>
             <span>
               Services en relaties met hoge zekerheid importeer je expliciet. Netwerkhints met lage zekerheid blijven alleen ter controle en beïnvloeden de gezondheid nooit.
             </span>
@@ -3921,9 +3973,8 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           <div className="probe-safety-callout">
             <strong>Bewakingsdekking herstellen</strong>
             <span>
-              Published endpoints are preflighted before activation. Container-only
-              Docker DNS is discovery evidence only; AppOps, Docker health and
-              runtime observations retain their own provenance.
+              ServiceMap test gepubliceerde endpoints voordat de bewaking start.
+              Bij waarnemingen uit Docker en AppOps zie je steeds de oorspronkelijke bron.
             </span>
             <div className="button-row wrap">
               <button
@@ -3959,7 +4010,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
                     <small>
                       {monitoringLabel(change.next_monitoring_state)} ·{" "}
                       {change.next_probe_source
-                        ? change.next_probe_source.replace("_", " ")
+                        ? PROBE_SOURCE_LABELS[change.next_probe_source] ?? change.next_probe_source
                         : "geen bron"}
                       {change.next_endpoint ? ` · ${change.next_endpoint}` : ""}
                       {change.next_probe_confidence
@@ -4213,7 +4264,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
         <span className="eyebrow">Wijzigingsinzicht</span>
         <h3>Topologiebewijs door de tijd</h3>
         <p className="muted compact">
-          Snapshots are compact canonical topology captures. They compare service identity, lifecycle, semantic metadata and dependencies without changing your topology.
+          Vergelijk twee snapshots om te zien welke services, eigenschappen en afhankelijkheden zijn gewijzigd.
         </p>
         {selectedSnapshot && (
           <label className="snapshot-picker">Snapshot vergelijken
@@ -4223,7 +4274,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           </label>
         )}
         {selectedSnapshot && snapshotCheckedAt - new Date(selectedSnapshot.created_at).getTime() > 24 * 60 * 60 * 1000 && (
-          <p className="notice-inline">This topology snapshot is more than 24 hours old. Snapshots update after discovery reconciliation; current health evidence is shown in Overview and Services. <button className="text-button" onClick={() => setPanel("discovery")}>Detectie openen</button></p>
+          <p className="notice-inline">Deze snapshot is meer dan 24 uur oud. Na verwerking van een detectierun verschijnt een nieuwe snapshot. In Overzicht en Services zie je de actuele gezondheid. <button className="text-button" onClick={() => setPanel("discovery")}>Detectie openen</button></p>
         )}
         {selectedSnapshot ? (
           <dl className="detail-grid">
@@ -4391,10 +4442,10 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             </span>
             <div className="kpi-chips" role="group" aria-label="Gezondheidsoverzicht">
               {(["healthy", "degraded", "down", "unknown"] as HealthStatus[]).map((item) => (
-                <span key={item} className={`kpi-chip status-${item}`} title={`${counts[item] ?? 0} ${item}`}>
+                <span key={item} className={`kpi-chip status-${item}`} title={lastUpdatedAt ? `${counts[item] ?? 0} ${statusText(item)}` : statusText(item)}>
                   <StatusIcon status={item} />
-                  <strong>{counts[item] ?? 0}</strong>
-                  <span className="sr-only"> {item}</span>
+                  <strong>{lastUpdatedAt ? counts[item] ?? 0 : "—"}</strong>
+                  <span className="sr-only"> {statusText(item)}</span>
                 </span>
               ))}
             </div>
@@ -4473,8 +4524,10 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               />
             </label>
             <small>
-              Wijzigingen vragen het ServiceMap-beheerderstoken. Lees het op de host met{" "}
-              <code>docker exec servicemap cat /data/admin-token</code>. Het wordt alleen voor dit tabblad bewaard.
+              Lees je beheerderstoken op de host. Voor standaard Compose gebruik je{" "}
+              <code>docker compose exec backend cat /data/admin-token</code>. Voor de Unraid-container gebruik je{" "}
+              <code>docker exec servicemap cat /data/admin-token</code>. Bij een lokale installatie lees je{" "}
+              <code>admin-token</code> naast de database. Het token blijft in dit tabblad.
             </small>
             {unlockError && (
               <span className="unlock-error" role="alert">
@@ -4500,7 +4553,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           </form>
         )}
       </header>
-      {(incident?.active || realtimeStatus === "offline") && (
+      {lastUpdatedAt && (incident?.active || realtimeStatus === "offline") && (
         <section
           className={`status-line ${incident?.active ? "status-line-incident" : "status-line-offline"}`}
           aria-label="Huidig operationeel beeld"
@@ -4541,10 +4594,10 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             <span className="eyebrow">
               Demoscenario · synthetische bewakingsgegevens
             </span>
-            <strong>PostgreSQL is niet beschikbaar.</strong>
+            <strong>Simulatie van een PostgreSQL-storing</strong>
             <p>
-              ServiceMap wijst het aan als waarschijnlijke hoofdoorzaak; het raakt{" "}
-              {demo.affected_count} afhankelijke services. Selecteer een node om gezondheid en geschiedenis te bekijken.
+              Bij de start van dit scenario raakte de storing{" "}
+              {demo.affected_count} afhankelijke services. Selecteer een node voor de actuele gezondheid en de meetgeschiedenis.
             </p>
           </div>
           <div className="demo-actions">
@@ -4605,6 +4658,17 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
         </p>
       </ConfirmDialog>
       <main id="main-content" ref={mainRef} tabIndex={-1} aria-label={`Werkruimte ${PANEL_LABELS[panel]}`}>
+      {!lastUpdatedAt ? (
+        <section className="panel-section initial-load" aria-busy={loading}>
+          <h2>{loading ? "Servicegegevens laden…" : "Servicegegevens niet beschikbaar"}</h2>
+          {loading ? <p className="muted" role="status">De actuele toestand wordt opgehaald.</p> : (
+            <button className="ghost" onClick={() => {
+              setLoading(true);
+              void refresh();
+            }}>Opnieuw proberen</button>
+          )}
+        </section>
+      ) : <>
       {panel === "overview" && renderOverview()}
       {panel === "incidents" && renderIncidents()}
       {panel === "services" && renderServicesTable()}
@@ -4647,10 +4711,10 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             applications={applications}
             environments={environments}
             activeFilters={activeTopologyFilters}
-            onFit={() => flowInstance.current?.fitView({ padding: 0.16 })}
-            onArrange={() => void autoArrangeGraph()}
+            onFit={graphListView ? undefined : () => flowInstance.current?.fitView({ padding: 0.16, maxZoom: 1 })}
+            onArrange={graphListView ? undefined : () => void autoArrangeGraph()}
             inspectorOpen={inspectorOpen}
-            onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
+            onToggleInspector={selected || selectedEdge ? () => setInspectorOpen(!inspectorOpen) : undefined}
           />        <section
           className="workspace topology-workspace"
         >
@@ -4697,7 +4761,19 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
                   )}
                 </div>
               )}
-              {graphListView ? (
+              {nodes.length === 0 ? (
+                <div className="empty-state">
+                  <Network size={36} strokeWidth={1.5} aria-hidden="true" />
+                  <strong>Geen services in deze weergave</strong>
+                  <span>Pas de filters aan of ga terug naar het landschap.</span>
+                  <button className="ghost" onClick={() => {
+                    resetServiceFilters("all");
+                    setTopologyMode("landscape");
+                    setBlastRadius(false);
+                    setTopologyLocation(topologyRoot());
+                  }}>Landschap zonder filters tonen</button>
+                </div>
+              ) : graphListView ? (
                 <GraphListView nodes={nodes} edges={edges} onOpen={openGraphNode} />
               ) : (
               <div className="flow-host" onKeyDown={onGraphKeyDown}>
@@ -4712,7 +4788,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
                 nodesConnectable={editMode && topologyLocation.level === "components"}
                 onInit={(instance) => {
                   flowInstance.current = instance;
-                  instance.fitView({ padding: 0.16 });
+                  instance.fitView({ padding: 0.16, maxZoom: 1 });
                 }}
                 onNodeClick={(_, node) => openGraphNode(node)}
                 onNodeMouseEnter={(_, node) => setHoveredNodeId(node.id)}
@@ -4741,10 +4817,17 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               </>
             ) : (
               <div className="empty-state">
+                <Network size={36} strokeWidth={1.5} aria-hidden="true" />
                 <strong>Nog geen services</strong>
                 <span>
-                  Voeg een endpoint toe, importeer een configuratie of verken de synthetische demo.
+                  Voeg je eerste service toe om de gezondheid en afhankelijkheden op de kaart te volgen.
                 </span>
+                <div className="button-row wrap">
+                  <button className="primary" onClick={openNewService}>
+                    <Plus size={16} aria-hidden="true" /> Service toevoegen
+                  </button>
+                  <button className="ghost" onClick={() => setPanel("config")}>Configuratie importeren</button>
+                </div>
               </div>
             )}
           </div>
@@ -4982,6 +5065,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
         </section>
         </>
       )}
+      </>}
       </main>
     </div>
   );

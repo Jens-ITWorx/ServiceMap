@@ -93,6 +93,31 @@ def test_restore_replaces_live_data_after_a_safety_copy(tmp_path: Path) -> None:
     assert sorted(item.name for item in safety_copy.list_services()) == ["API", "Added later"]
 
 
+def test_restoring_oldest_safety_copy_rotates_after_restore(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    manager = BackupManager(store, keep=1)
+    _add(store, "API")
+    source = manager.create("pre-restore", now=datetime(2025, 1, 1, tzinfo=UTC))
+    _add(store, "Worker")
+
+    safety = manager.restore(source.name)
+
+    assert [item.name for item in store.list_services()] == ["API"]
+    assert [item.name for item in manager.list()] == [safety.name]
+    saved = Store(str(manager.path_for(safety.name)))
+    assert sorted(item.name for item in saved.list_services()) == ["API", "Worker"]
+
+
+def test_failed_backup_is_never_published(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = BackupManager(_store(tmp_path))
+    monkeypatch.setattr(manager, "_verify", lambda path: False)
+
+    with pytest.raises(RuntimeError, match="integriteitscontrole"):
+        manager.create()
+
+    assert list(manager.directory.iterdir()) == []
+
+
 def test_backup_routes_need_the_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     main_module.store = _store(tmp_path)
     main_module.discovery_store = DiscoveryStore(main_module.store)

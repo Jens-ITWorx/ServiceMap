@@ -1,4 +1,4 @@
-import type { Criticality, HealthStatus } from "./api";
+import type { Criticality, HealthStatus, ProbeEndpointSource } from "./api";
 import type { Panel } from "./routing/urlState";
 
 /** The UI speaks Belgian Dutch and shows times in Brussels, whatever the browser says. */
@@ -45,6 +45,35 @@ export const MONITORING_LABELS: Record<string, string> = {
   unmonitored: "Niet bewaakt",
   disabled: "Bewaking uitgeschakeld",
 };
+
+export const PROBE_SOURCE_LABELS: Record<ProbeEndpointSource, string> = {
+  manual: "Handmatig ingesteld",
+  explicit_label: "Expliciet containerlabel",
+  known_url: "Bekende URL",
+  appops: "AppOps",
+  reverse_proxy: "Reverse proxy",
+  published_port: "Gepubliceerde poort",
+  docker_healthcheck: "Docker-gezondheidscontrole",
+  container_internal: "Intern containeradres",
+  discovered_environment: "Gedetecteerd in omgeving",
+};
+
+const RUNTIME_LABELS: Record<string, string> = {
+  created: "Aangemaakt",
+  running: "Actief",
+  restarting: "Herstart",
+  paused: "Gepauzeerd",
+  removing: "Wordt verwijderd",
+  exited: "Afgesloten",
+  stopped: "Gestopt",
+  dead: "Uitgevallen",
+  healthy: "Gezond",
+  unhealthy: "Ongezond",
+  starting: "Wordt gestart",
+  unknown: "Onbekend",
+};
+
+export const runtimeText = (value: string): string => RUNTIME_LABELS[value] ?? value;
 
 const PROVIDER_LABELS: Record<string, string> = {
   active_probe: "Actieve controle",

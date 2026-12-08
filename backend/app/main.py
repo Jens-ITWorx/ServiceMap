@@ -11,6 +11,9 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.types import Receive, Scope, Send
 
 from .alerts import AlertManager, AlertSettingsUpdate, AlertSettingsView, AlertTestResult
 from .auth import AuthConfig, AuthorizationError, admin_token, admin_token_path, authorize_request
@@ -291,6 +294,23 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="ServiceMap API", version="1.6.6", lifespan=lifespan)
 
 
+class InventoryCompression(GZipMiddleware):
+    """Compress the large inventory document without buffering live events."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"] == "/api/v1/services" and scope["method"] == "GET":
+            encodings = Headers(scope=scope).get("accept-encoding", "").split(",")
+            # Browsers advertise plain gzip. Leave explicit quality preferences
+            # to the client rather than treating "gzip;q=0" as permission.
+            if any(value.strip() == "gzip" for value in encodings):
+                await super().__call__(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(InventoryCompression, minimum_size=4096, compresslevel=1)
+
+
 # Bounded request bodies: the largest legitimate payload is a config import.
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 
@@ -328,6 +348,12 @@ async def authorization_boundary(request, call_next):
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
     path = request.url.path
+    if (
+        path == "/api/v1/services"
+        and request.method == "GET"
+        and "accept-encoding" not in response.headers.get("Vary", "").lower()
+    ):
+        response.headers.add_vary_header("Accept-Encoding")
     if path.startswith("/assets/"):
         # Vite fingerprints asset names, so they never change in place.
         response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")

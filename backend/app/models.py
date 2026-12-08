@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from functools import lru_cache
 from urllib.parse import urlparse
 
 from pydantic import AliasChoices, BaseModel, Field, model_validator
@@ -187,6 +188,12 @@ class RelationType(StrEnum):
     COMMUNICATES_WITH = "communicates_with"
 
 
+@lru_cache(maxsize=1024)
+def _valid_http_endpoint(url: str) -> bool:
+    parsed = urlparse(url)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
 class ServiceCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     kind: ServiceKind
@@ -245,8 +252,7 @@ class ServiceCreate(BaseModel):
         if self.kind == ServiceKind.HTTP and not self.url:
             raise ValueError("HTTP-services vragen een url")
         if self.kind == ServiceKind.HTTP:
-            parsed = urlparse(self.url or "")
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            if not _valid_http_endpoint(self.url or ""):
                 raise ValueError("HTTP-services vragen een absolute http(s)-url")
             if self.host or self.port:
                 raise ValueError("HTTP-services gebruiken url in plaats van host/poort")

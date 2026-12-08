@@ -89,6 +89,29 @@ def _manager(tmp_path: Path) -> DiscoveryManager:
     return DiscoveryManager(store, DiscoveryStore(store))
 
 
+def test_database_users_and_provider_names_do_not_become_endpoints() -> None:
+    evidence = docker_discovery.safe_environment_evidence(
+        [
+            "POSTGRES_USER=postgres",
+            "MCOP_DATABASE_PROVIDER=postgres",
+            "REDIS_PASSWORD=redis",
+            "DATABASE=postgres",
+            "DATABASE_URL=postgresql://dbuser:example@postgres:5432/db",
+            "DB_HOST_NAME=database",
+            "PGHOST=postgres",
+            "REDIS=redis://cache:6379",
+            "REDIS_URL=redis://cache:6379",
+        ]
+    )
+    assert evidence == [
+        "DATABASE_URL hostname=postgres:5432",
+        "DB_HOST_NAME hostname=database",
+        "PGHOST hostname=postgres",
+        "REDIS hostname=cache:6379",
+        "REDIS_URL hostname=cache:6379",
+    ]
+
+
 def test_malformed_multi_host_environment_does_not_abort_discovery() -> None:
     evidence = docker_discovery.safe_environment_evidence(
         ["UPSTREAM_HOSTS=chimera:6967,localhost:1221,127.0.0.1:1221"]

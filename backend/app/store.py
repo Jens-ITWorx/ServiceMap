@@ -65,7 +65,7 @@ def _stable_metadata(metadata: dict[str, object]) -> dict[str, object]:
 def _bool(value: object, default: bool = False) -> bool:
     if value is None:
         return default
-    return bool(int(value)) if isinstance(value, (int, str)) and str(value).isdigit() else bool(value)
+    return bool(int(value)) if isinstance(value, str) and value.isdigit() else bool(value)
 
 
 class Store:
@@ -747,8 +747,13 @@ class Store:
 
     def list_services(self) -> list[Service]:
         with self._connect() as db:
-            rows = db.execute(f"SELECT {SERVICE_COLUMNS} FROM services ORDER BY name COLLATE NOCASE").fetchall()
-        return [self._row_to_service(row) for row in rows]
+            cursor = db.execute(f"SELECT {SERVICE_COLUMNS} FROM services ORDER BY name COLLATE NOCASE")
+            # Wide sqlite3.Row objects search column names on every lookup.
+            # Map each row once before reading the individual service fields.
+            cursor.row_factory = None
+            columns = [column[0].lower() for column in cursor.description]
+            rows = cursor.fetchall()
+        return [self._row_to_service(dict(zip(columns, row))) for row in rows]
 
     def get_service(self, service_id: str) -> Service | None:
         with self._connect() as db:
@@ -893,7 +898,15 @@ class Store:
         return [self.create_service(item) for item in definitions]
 
     @staticmethod
-    def _row_to_health_evidence(row: sqlite3.Row) -> HealthEvidence:
+    def _observation_clock(db: sqlite3.Connection) -> datetime:
+        """Read live evidence at wall time, or at the active scenario's last sample."""
+        row = db.execute(
+            "SELECT (SELECT MAX(checked_at) FROM probe_results) FROM demo_sessions WHERE id=1"
+        ).fetchone()
+        return datetime.fromisoformat(row[0]) if row and row[0] else _now()
+
+    @staticmethod
+    def _row_to_health_evidence(row: sqlite3.Row, *, now: datetime | None = None) -> HealthEvidence:
         return with_freshness(
             HealthEvidence(
                 id=row["id"],
@@ -912,7 +925,8 @@ class Store:
                 metadata=Store._json_object(row["metadata"]),
                 active=_bool(row["active"], True),
                 superseded_by=row["superseded_by"],
-            )
+            ),
+            now=now,
         )
 
     def record_health_evidence(
@@ -1057,7 +1071,8 @@ class Store:
                 """,
                 (service_id, service_id, limit),
             ).fetchall()
-        return [self._row_to_health_evidence(row) for row in rows]
+            now = self._observation_clock(db)
+        return [self._row_to_health_evidence(row, now=now) for row in rows]
 
     def health_evidence_for_services(
         self, service_ids: list[str], *, limit_per_service: int = 100
@@ -1087,7 +1102,7 @@ class Store:
                     WHERE service_id IN ({placeholders})
                 ),
                 ranked AS (
-                    SELECT e.*, m.matched_service_id,
+                    SELECT m.evidence_id, m.matched_service_id,
                         ROW_NUMBER() OVER (
                             PARTITION BY m.matched_service_id
                             ORDER BY e.observed_at DESC, e.rowid DESC
@@ -1095,12 +1110,15 @@ class Store:
                     FROM matched m
                     JOIN health_evidence e ON e.id = m.evidence_id
                 )
-                SELECT * FROM ranked
-                WHERE rank_in_service <= ?
-                ORDER BY matched_service_id, rank_in_service
+                SELECT e.*, r.matched_service_id
+                FROM ranked r
+                JOIN health_evidence e ON e.id = r.evidence_id
+                WHERE r.rank_in_service <= ?
+                ORDER BY r.matched_service_id, r.rank_in_service
                 """,
                 [*ids, *ids, limit_per_service],
             ).fetchall()
+            now = self._observation_clock(db)
         parsed: dict[str, HealthEvidence] = {}
         for row in rows:
             service_id = row["matched_service_id"]
@@ -1108,7 +1126,7 @@ class Store:
                 continue
             evidence = parsed.get(row["id"])
             if evidence is None:
-                evidence = self._row_to_health_evidence(row)
+                evidence = self._row_to_health_evidence(row, now=now)
                 parsed[row["id"]] = evidence
             result[service_id].append(evidence)
         return result
@@ -1134,7 +1152,9 @@ class Store:
         return result
 
     def health_resolution(self, service_id: str) -> HealthResolution:
-        return resolve_health(self.health_evidence_for_service(service_id))
+        with self._connect() as db:
+            now = self._observation_clock(db)
+        return resolve_health(self.health_evidence_for_service(service_id), now=now)
 
     def set_provider_status(self, value: ProviderStatus) -> ProviderStatus:
         with self._connect() as db:
@@ -1252,6 +1272,7 @@ class Store:
         evidence_by_service = evidence_by_service or self.health_evidence_for_services(ids)
         placeholders = ", ".join("?" for _ in ids)
         with self._connect() as db:
+            now = self._observation_clock(db)
             rows = db.execute(
                 f"""
                 SELECT id, state, maintenance_enabled, enabled, monitoring_enabled,
@@ -1264,7 +1285,7 @@ class Store:
         resolutions: dict[str, HealthResolution] = {}
         for row in rows:
             service_id = row["id"]
-            resolution = resolve_health(evidence_by_service.get(service_id, []))
+            resolution = resolve_health(evidence_by_service.get(service_id, []), now=now)
             resolutions[service_id] = resolution
             if not _bool(row["enabled"], True):
                 status_by_id[service_id] = HealthStatus.UNKNOWN
@@ -1639,8 +1660,8 @@ class Store:
 
     def availability_summary(self, service_id: str, hours: int = 24) -> AvailabilitySummary:
         hours = max(1, min(hours, 24 * 90))
-        since = _now() - timedelta(hours=hours)
         with self._connect() as db:
+            since = self._observation_clock(db) - timedelta(hours=hours)
             row = db.execute(
                 """
                 SELECT COUNT(*) AS total,
@@ -1677,9 +1698,9 @@ class Store:
         if not service_ids:
             return {}
         hours = max(1, min(hours, 24 * 90))
-        since = _now() - timedelta(hours=hours)
         placeholders = ",".join("?" for _ in service_ids)
         with self._connect() as db:
+            since = self._observation_clock(db) - timedelta(hours=hours)
             rows = db.execute(
                 f"""
                 SELECT s.id, s.availability_target, COUNT(p.id) AS total,
@@ -1727,6 +1748,9 @@ class Store:
         cutoff = _now() - timedelta(days=retention_days)
         event_cutoff = _now() - timedelta(days=event_retention_days or retention_days)
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM demo_sessions WHERE id=1").fetchone():
+                return 0
             cursor = db.execute("DELETE FROM probe_results WHERE checked_at < ?", (cutoff.isoformat(),))
             db.execute("DELETE FROM events WHERE created_at < ? AND event_type NOT LIKE 'incident.%'", (event_cutoff.isoformat(),))
         return cursor.rowcount

@@ -37,10 +37,15 @@ describe("activity journal view", () => {
   });
 
   it("labels days relative to now and humanises unknown event types", () => {
-    const now = new Date(2026, 10, 19, 12);
-    expect(dayLabel(new Date(2026, 10, 19, 8), now)).toBe("Vandaag");
-    expect(dayLabel(new Date(2026, 10, 18, 23), now)).toBe("Gisteren");
+    const now = new Date("2026-11-19T12:00:00+01:00");
+    expect(dayLabel(new Date("2026-11-19T08:00:00+01:00"), now)).toBe("Vandaag");
+    expect(dayLabel(new Date("2026-11-18T23:00:00+01:00"), now)).toBe("Gisteren");
     expect(eventMeta("incident.opened")).toEqual({ label: "Incident geopend", tone: "bad" });
     expect(eventMeta("backup.created_ok").label).toBe("Backup created ok");
+  });
+
+  it("keeps yesterday in Brussels across both daylight-saving transitions", () => {
+    expect(dayLabel(new Date("2026-03-29T12:00:00+02:00"), new Date("2026-03-30T00:15:00+02:00"))).toBe("Gisteren");
+    expect(dayLabel(new Date("2026-10-24T12:00:00+02:00"), new Date("2026-10-25T23:45:00+01:00"))).toBe("Gisteren");
   });
 });

@@ -1,16 +1,12 @@
 # ServiceMap
 
-**Understand what runs, what depends on it, and why a service is unhealthy.**
+Map how services depend on each other and use health evidence to trace an incident to its likely cause. ServiceMap is a self-hosted workspace for homelabs and small environments.
 
-ServiceMap is a self-hosted service intelligence workspace for homelabs and small environments. It combines explicit dependencies, bounded probes, reviewable discovery and durable incident evidence in a navigable topology.
+[Try the demo](#explore-safely) · [Run with Docker](#deploy-with-docker-compose)
 
-```mermaid
-flowchart LR
-  A[Define / discover] --> B[Review topology]
-  B --> C[Probe and observe]
-  C --> D[Resolve health evidence]
-  D --> E[Trace impact and incidents]
-```
+![ServiceMap topology showing the affected services and PostgreSQL evidence in the fictional Northstar workspace](docs/screenshots/demo-landscape.png)
+
+*ServiceMap 1.6.6 showing the built-in synthetic Northstar Platform.*
 
 ## What you can do
 
@@ -33,19 +29,15 @@ docker compose -f compose.demo.yaml up --build
 
 Open `http://127.0.0.1:1254`, then choose **Demo verkennen**. The scenario shows nine services, a seeded PostgreSQL failure and its downstream impact. Its observations are synthetic. **Demo afsluiten** restores the sandbox's saved topology, and **Demo opnieuw starten** resets the synthetic scenario. Demo activation is disabled by default on regular installations.
 
-## Demo preview
+## Monitoring overview
 
-Captured from the real application with its synthetic Northstar demo. No private infrastructure or live monitoring inventory is shown.
-
-![Dependency landscape with synthetic root-cause evidence](docs/screenshots/demo-landscape.png)
-
-![Synthetic incident and monitoring-coverage overview](docs/screenshots/demo-health.png)
+![ServiceMap overview showing monitoring coverage and the active incident in Northstar](docs/screenshots/demo-health.png)
 
 ## Deploy with Docker Compose
 
 ```bash
-git clone https://gitea.itworx.tech/Jens/ServiceMap-Public.git
-cd ServiceMap-Public
+git clone https://github.com/Jens-ITWorx/ServiceMap.git
+cd ServiceMap
 cp .env.example .env
 docker compose up --build
 ```
@@ -59,6 +51,10 @@ For socketless inventory, start with `docker-compose.broker.yml`. Use a dedicate
 For authenticated AppOps enrichment, set `SERVICEMAP_APPOPS_URL` to the configured HTTPS or private-IP origin and `SERVICEMAP_APPOPS_TOKEN_FILE` to the path of the dedicated AppOps read credential inside the container. Mount that credential directory read-only. AppOps must provide the three scoped ServiceMap read routes for apps, container mappings and proxy hosts. This credential is issued separately from the Docker broker bearer.
 
 ## Move from demo to live coverage
+
+On a fresh installation, select **Bewerken ontgrendelen** in the actions menu. Read the generated token on the host with `docker compose exec backend cat /data/admin-token` for standard Compose or `docker exec servicemap cat /data/admin-token` for the single-container Unraid installation. Paste it into the dialog. Editing stays unlocked for that browser tab.
+
+For a first end-to-end check on either Docker installation, open **Services**, choose **Service toevoegen** and create an HTTP service named `ServiceMap API` with URL `http://127.0.0.1:8000/health`. Open the new service and select **Nu controleren**. Its latest observation should show an HTTP 200 response. The probe runs inside the API container, so use addresses reachable from that container for your own services.
 
 Exit the synthetic demo, define one real service and its dependency, then select the probe appropriate to that component. Check the observation timestamp and supporting evidence before expanding the topology. Review discovered candidates before importing them into the canonical map.
 

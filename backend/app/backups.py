@@ -19,6 +19,8 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import tempfile
+import threading
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +31,8 @@ from .store import Store
 
 _NAME = re.compile(r"^servicemap-(?P<kind>backup|pre-restore)-(?P<stamp>\d{8}T\d{6}Z)\.db$")
 _LEGACY = re.compile(r"^servicemap-v\d+\.\d+\.\d+-pre-[A-Za-z0-9T._-]+\.sqlite3$")
+# API requests and the scheduler construct separate managers for the same store.
+_backup_lock = threading.Lock()
 
 
 class BackupInfo(BaseModel):
@@ -73,41 +77,59 @@ class BackupManager:
         return path
 
     def create(self, kind: str = "backup", now: datetime | None = None) -> BackupInfo:
+        with _backup_lock:
+            backup = self._create(kind, now)
+            self._rotate()
+            return backup
+
+    def _create(self, kind: str, now: datetime | None = None) -> BackupInfo:
         now = now or datetime.now(UTC)
         self.directory.mkdir(parents=True, exist_ok=True)
         name = f"servicemap-{kind}-{now.strftime('%Y%m%dT%H%M%SZ')}.db"
         target = self.directory / name
         if target.exists():
             raise ValueError("Er bestaat al een back-up met dit tijdstip")
-        with self.store._connect() as db:
-            db.execute("VACUUM INTO ?", (str(target),))
+        descriptor, temporary = tempfile.mkstemp(dir=self.directory, suffix=".partial")
+        os.close(descriptor)
+        pending = Path(temporary)
         try:
-            os.chmod(target, 0o600)
-        except OSError:
-            pass
-        if not self._verify(target):
-            target.unlink(missing_ok=True)
-            raise RuntimeError("De nieuwe back-up faalde de integriteitscontrole en is verwijderd")
-        self._rotate()
+            with self.store._connect() as db:
+                db.execute("VACUUM INTO ?", (str(pending),))
+            if not self._verify(pending):
+                raise RuntimeError("De nieuwe back-up faalde de integriteitscontrole en is verwijderd")
+            pending.replace(target)
+        finally:
+            pending.unlink(missing_ok=True)
         self._prune_legacy()
         return next(item for item in self.list() if item.name == name)
 
     def restore(self, name: str) -> BackupInfo:
+        with _backup_lock:
+            return self._restore(name)
+
+    def _restore(self, name: str) -> BackupInfo:
         source = self.path_for(name)
         if not self._verify(source):
             raise RuntimeError("De gekozen back-up faalde de integriteitscontrole; er is niets teruggezet")
         if self.store.demo_active():
             raise ValueError("Sluit de demo af voor je een back-up terugzet")
-        safety = self.create(kind="pre-restore")
+        # The selected source may itself be the oldest pre-restore copy.
+        # Rotate only after SQLite has finished reading it.
+        safety = self._create("pre-restore")
         # closing(): a sqlite3 connection's own context manager only commits.
-        with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(self.store.path, timeout=30)) as dst:
+        with closing(self._open_readonly(source)) as src, closing(sqlite3.connect(self.store.path, timeout=30)) as dst:
             src.backup(dst)
+        self._rotate()
         return safety
 
     @staticmethod
-    def _verify(path: Path) -> bool:
+    def _open_readonly(path: Path) -> sqlite3.Connection:
+        return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+
+    @classmethod
+    def _verify(cls, path: Path) -> bool:
         try:
-            with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)) as db:
+            with closing(cls._open_readonly(path)) as db:
                 result = db.execute("PRAGMA quick_check").fetchone()
                 tables = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='services'").fetchone()
         except sqlite3.Error:
