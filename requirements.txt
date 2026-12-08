@@ -1,0 +1,2 @@
+-c backend/requirements-dev.lock
+-e ./backend[dev]

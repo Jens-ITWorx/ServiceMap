@@ -1,0 +1,12 @@
+{
+  "name": "servicemap-workspace",
+  "private": true,
+  "version": "1.6.6",
+  "scripts": {
+    "install:frontend": "npm --prefix frontend ci --no-audit --no-fund",
+    "lint": "npm run install:frontend && npm --prefix frontend run lint",
+    "test": "npm run install:frontend && npm --prefix frontend run test",
+    "typecheck": "npm run install:frontend && npm --prefix frontend run typecheck",
+    "build": "npm run install:frontend && npm --prefix frontend run build"
+  }
+}

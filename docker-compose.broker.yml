@@ -1,0 +1,89 @@
+name: servicemap
+
+services:
+  servicemap:
+    build:
+      context: .
+      dockerfile: Dockerfile.unraid
+    container_name: servicemap
+    restart: unless-stopped
+    mem_limit: 2048m
+    memswap_limit: 2048m
+    group_add:
+      - "${SERVICEMAP_BROKER_TOKEN_GID:?set SERVICEMAP_BROKER_TOKEN_GID}"
+    environment:
+      SERVICEMAP_DB: /data/servicemap.db
+      SERVICEMAP_STATIC_DIR: /app/static
+      SERVICEMAP_PROBE_INTERVAL: ${SERVICEMAP_PROBE_INTERVAL:-60}
+      SERVICEMAP_PROBE_TIMEOUT: ${SERVICEMAP_PROBE_TIMEOUT:-5}
+      SERVICEMAP_PROBE_RETRIES: ${SERVICEMAP_PROBE_RETRIES:-1}
+      SERVICEMAP_PROBE_CONCURRENCY: ${SERVICEMAP_PROBE_CONCURRENCY:-10}
+      SERVICEMAP_RETENTION_DAYS: ${SERVICEMAP_RETENTION_DAYS:-30}
+      SERVICEMAP_EVENT_RETENTION_DAYS: ${SERVICEMAP_EVENT_RETENTION_DAYS:-90}
+      SERVICEMAP_TLS_WARNING_DAYS: ${SERVICEMAP_TLS_WARNING_DAYS:-30}
+      SERVICEMAP_FLAP_THRESHOLD: ${SERVICEMAP_FLAP_THRESHOLD:-6}
+      SERVICEMAP_DISCOVERY_INTERVAL_SECONDS: ${SERVICEMAP_DISCOVERY_INTERVAL_SECONDS:-0}
+      SERVICEMAP_OBSERVATION_INTERVAL_SECONDS: ${SERVICEMAP_OBSERVATION_INTERVAL_SECONDS:-60}
+      # Broker mode is forced here. There is deliberately no Docker socket
+      # environment or volume fallback in this deployment contract.
+      SERVICEMAP_DOCKER_PROVIDER: broker
+      SERVICEMAP_DOCKER_BROKER_URL: ${SERVICEMAP_DOCKER_BROKER_URL:?set SERVICEMAP_DOCKER_BROKER_URL}
+      SERVICEMAP_DOCKER_BROKER_TOKEN_FILE: /run/servicemap-broker/servicemap-docker-broker.token
+      SERVICEMAP_APPOPS_URL: ${SERVICEMAP_APPOPS_URL:-}
+      SERVICEMAP_PROBE_HOST: ${SERVICEMAP_PROBE_HOST:-}
+      SERVICEMAP_AUTH_MODE: ${SERVICEMAP_AUTH_MODE:-token}
+      SERVICEMAP_ADMIN_TOKEN_FILE: ${SERVICEMAP_ADMIN_TOKEN_FILE:-}
+      SERVICEMAP_ALLOWED_HOSTS: ${SERVICEMAP_ALLOWED_HOSTS:-}
+      SERVICEMAP_BACKUP_INTERVAL_HOURS: ${SERVICEMAP_BACKUP_INTERVAL_HOURS:-24}
+      SERVICEMAP_BACKUP_KEEP: ${SERVICEMAP_BACKUP_KEEP:-14}
+      SERVICEMAP_OIDC_ISSUER: ${SERVICEMAP_OIDC_ISSUER:-}
+      SERVICEMAP_OIDC_AUDIENCE: ${SERVICEMAP_OIDC_AUDIENCE:-}
+      SERVICEMAP_OIDC_ROLE_CLAIMS: ${SERVICEMAP_OIDC_ROLE_CLAIMS:-groups,roles}
+      SERVICEMAP_OIDC_VIEWER_GROUPS: ${SERVICEMAP_OIDC_VIEWER_GROUPS:-}
+      SERVICEMAP_OIDC_OPERATOR_GROUPS: ${SERVICEMAP_OIDC_OPERATOR_GROUPS:-}
+      SERVICEMAP_OIDC_ADMIN_GROUPS: ${SERVICEMAP_OIDC_ADMIN_GROUPS:-}
+    volumes:
+      - servicemap_data:/data
+      - type: bind
+        # A directory bind sees token replacements made by atomic rename.
+        source: ${SERVICEMAP_DOCKER_BROKER_TOKEN_HOST_DIRECTORY:?set SERVICEMAP_DOCKER_BROKER_TOKEN_HOST_DIRECTORY}
+        target: /run/servicemap-broker
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - default
+      - broker
+    ports:
+      - "${SERVICEMAP_PORT:-1253}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()"]
+      interval: 20s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+    labels:
+      net.unraid.docker.managed: "dockerman"
+      net.unraid.docker.webui: "http://${SERVICEMAP_WEBUI_HOST:-127.0.0.1}:${SERVICEMAP_PORT:-1253}"
+      net.unraid.docker.icon: "http://${SERVICEMAP_WEBUI_HOST:-127.0.0.1}:${SERVICEMAP_PORT:-1253}/icons/servicemap-dockerman-256.png"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+networks:
+  broker:
+    external: true
+    name: ${SERVICEMAP_DOCKER_BROKER_NETWORK:?set SERVICEMAP_DOCKER_BROKER_NETWORK}
+
+volumes:
+  servicemap_data:
+    name: servicemap_data

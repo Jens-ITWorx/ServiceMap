@@ -1,0 +1,29 @@
+name: servicemap-demo
+
+services:
+  demo:
+    build:
+      context: .
+      dockerfile: Dockerfile.unraid
+    environment:
+      SERVICEMAP_DEMO_ENABLED: "1"
+      SERVICEMAP_PROBE_INTERVAL: "0"
+      SERVICEMAP_DISCOVERY_INTERVAL_SECONDS: "0"
+      SERVICEMAP_OBSERVATION_INTERVAL_SECONDS: "0"
+      SERVICEMAP_BACKUP_INTERVAL_HOURS: "0"
+      SERVICEMAP_AUTH_MODE: disabled
+      SERVICEMAP_ALLOWED_HOSTS: "localhost,127.0.0.1"
+    ports:
+      - "127.0.0.1:${SERVICEMAP_DEMO_PORT:-1254}:8000"
+    volumes:
+      - demo_data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+
+volumes:
+  demo_data:

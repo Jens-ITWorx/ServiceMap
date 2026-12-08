@@ -1,0 +1,4 @@
+name: servicemap
+
+include:
+  - ${SERVICEMAP_DEPLOYMENT_COMPOSE:-docker-compose.socket.yml}
