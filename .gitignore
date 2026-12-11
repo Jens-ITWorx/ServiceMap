@@ -27,3 +27,11 @@ frontend/test-results/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Local agent and tool state
+.claude/
+.codex/
+.agents/
+.playwright-mcp/
+AGENTS.md
+CLAUDE.md

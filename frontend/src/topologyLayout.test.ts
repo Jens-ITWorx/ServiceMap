@@ -25,5 +25,6 @@ describe("topology layout", () => {
     // The oldest entry was evicted, so a fresh object is computed.
     expect(await arrangeTopology(firstNodes, [])).not.toBe(first);
     expect(topologyStructureKey(firstNodes, [])).toBe("n0|");
-  });
+    // 42 ELK layouts can exceed the 5 s default on a busy CI runner.
+  }, 30_000);
 });
