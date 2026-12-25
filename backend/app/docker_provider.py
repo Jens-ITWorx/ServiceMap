@@ -155,6 +155,8 @@ class BrokerDockerClient:
                 f"{self.base_url}{path}",
                 headers={"Authorization": self._authorization},
             ) as response:
+                if response.is_error:
+                    raise DockerProviderError(f"Docker broker request failed (HTTP {response.status_code})")
                 response.raise_for_status()
                 if (
                     response.headers.get("content-type", "").split(";", 1)[0].strip().casefold()

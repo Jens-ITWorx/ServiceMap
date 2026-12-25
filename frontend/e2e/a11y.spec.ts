@@ -117,3 +117,35 @@ test("the topology can be explored with the keyboard alone", async ({ page }) =>
   await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: "Grafiek tonen" })).toHaveAttribute("aria-pressed", "true");
 });
+
+test("a live refresh keeps keyboard focus on the map", async ({ page, request }) => {
+  await page.goto("/#/topology");
+  const node = page.locator(".react-flow__node").first();
+  await expect(node).toBeVisible({ timeout: 30_000 });
+  await expect(async () => {
+    await node.focus();
+    await page.waitForTimeout(500);
+    await expect(node).toBeFocused({ timeout: 100 });
+  }).toPass({ timeout: 30_000 });
+  // A hidden node loses focus only if the browser paints that frame, so watch
+  // for the hiding itself instead of relying on timing.
+  await node.evaluate((element) => {
+    const seen = window as unknown as { mapInterrupted: string[] };
+    seen.mapInterrupted = [];
+    element.addEventListener("blur", () => seen.mapInterrupted.push("blur"));
+    new MutationObserver((records) => {
+      const hidden = (element as HTMLElement).style.visibility === "hidden";
+      if (hidden || records.some((record) => record.oldValue?.includes("visibility: hidden"))) seen.mapInterrupted.push("hidden");
+    }).observe(element, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+  });
+
+  const [{ service }] = (await (await request.get("/api/v1/services")).json()) as { service: { id: string } }[];
+  const refreshed = page.waitForResponse((response) => response.url().includes("/api/v1/topology/semantic"), { timeout: 30_000 });
+  // Saving a service publishes a live event, which makes the open page reload its data.
+  const saved = await request.put(`/api/v1/services/${service.id}`, { data: { ...service, description: `refresh ${Date.now()}` } });
+  expect(saved.ok(), await saved.text()).toBeTruthy();
+  await refreshed;
+  await page.waitForTimeout(1000);
+  expect(await page.evaluate(() => (window as unknown as { mapInterrupted: string[] }).mapInterrupted)).toEqual([]);
+  await expect(node).toBeFocused();
+});

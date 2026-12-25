@@ -5,8 +5,9 @@ import logging
 import os
 import sqlite3
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -18,7 +19,13 @@ from starlette.types import Receive, Scope, Send
 from .alerts import AlertManager, AlertSettingsUpdate, AlertSettingsView, AlertTestResult
 from .auth import AuthConfig, AuthorizationError, admin_token, admin_token_path, authorize_request
 from .backups import BackupInfo, BackupManager
-from .config_io import export_document, import_document, parse_document, serialize_document
+from .config_io import (
+    export_document,
+    import_document,
+    parse_document,
+    preview_import,
+    serialize_document,
+)
 from .demo import DEMO_ROOT_CAUSE_NAME, DEMO_SCENARIO_NAME, build_demo_records
 from .discovery import DiscoveryManager
 from .discovery_store import DiscoveryStore
@@ -129,6 +136,8 @@ DISCOVERY_OBSERVATION_RUNS = _env_int("SERVICEMAP_DISCOVERY_OBSERVATION_RUNS", 1
 # Verified database backups in <data>/backups; 0 hours disables the schedule.
 BACKUP_INTERVAL_HOURS = _env_int("SERVICEMAP_BACKUP_INTERVAL_HOURS", 24, minimum=0)
 BACKUP_KEEP = _env_int("SERVICEMAP_BACKUP_KEEP", 14, minimum=1)
+# Closed incidents with their timeline; 0 keeps them forever.
+INCIDENT_RETENTION_DAYS = _env_int("SERVICEMAP_INCIDENT_RETENTION_DAYS", 365, minimum=0)
 observation_manager = ObservationManager(store, interval_seconds=OBSERVATION_INTERVAL)
 semantic_cache = RepresentationCache(max_age_seconds=10.0)
 _alert_manager: AlertManager | None = None
@@ -156,6 +165,7 @@ def run_maintenance() -> dict[str, int]:
         "health_evidence": store.prune_health_evidence(EVIDENCE_RETENTION_DAYS),
         "probe_results": store.prune_probes(RETENTION_DAYS, EVENT_RETENTION_DAYS),
         "discovery_observations": discovery_store.prune_observations(DISCOVERY_OBSERVATION_RUNS),
+        "incidents": store.prune_incidents(INCIDENT_RETENTION_DAYS),
         "topology_change_events": discovery_store.prune_change_events(EVENT_RETENTION_DAYS),
     }
     store.checkpoint()
@@ -240,14 +250,17 @@ async def lifespan(_: FastAPI):
 
     if BACKUP_INTERVAL_HOURS > 0:
         async def backup_cycle() -> None:
-            info = await asyncio.to_thread(backup_manager().create)
-            logger.info("Backup %s written (%s bytes, verified)", info.name, info.size_bytes)
+            info = await asyncio.to_thread(
+                backup_manager().create_if_due, timedelta(hours=BACKUP_INTERVAL_HOURS)
+            )
+            if info is not None:
+                logger.info("Backup %s written (%s bytes, verified)", info.name, info.size_bytes)
 
         background.append(asyncio.create_task(run_periodic(
             "backups",
             backup_cycle,
-            interval_seconds=BACKUP_INTERVAL_HOURS * 3600,
-            # First backup shortly after start, then on the schedule.
+            # Checks every ten minutes whether the newest backup is old enough.
+            interval_seconds=600,
             initial_delay_seconds=120,
             paused=store.demo_active,
         )))
@@ -294,11 +307,31 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="ServiceMap API", version="1.6.6", lifespan=lifespan)
 
 
+_COMPRESSED_API_PATHS = frozenset({
+    "/api/v1/services",
+    "/api/v1/topology/semantic",
+    "/api/v1/topology/relations",
+    "/api/v1/incidents",
+    "/api/v1/discovery/items",
+    "/api/v1/discovery/suggestions",
+})
+
+
+def _compressible(path: str) -> bool:
+    """The large JSON documents and the fingerprinted frontend bundles.
+
+    Live event streams are never compressed: gzip would buffer them.
+    """
+    return path in _COMPRESSED_API_PATHS or (
+        path.startswith("/assets/") and path.endswith((".js", ".css", ".svg", ".json"))
+    )
+
+
 class InventoryCompression(GZipMiddleware):
-    """Compress the large inventory document without buffering live events."""
+    """Compress the inventory and static bundles without buffering live events."""
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope["path"] == "/api/v1/services" and scope["method"] == "GET":
+        if scope["type"] == "http" and scope["method"] in {"GET", "HEAD"} and _compressible(scope["path"]):
             encodings = Headers(scope=scope).get("accept-encoding", "").split(",")
             # Browsers advertise plain gzip. Leave explicit quality preferences
             # to the client rather than treating "gzip;q=0" as permission.
@@ -349,8 +382,8 @@ async def authorization_boundary(request, call_next):
         response.headers.setdefault(name, value)
     path = request.url.path
     if (
-        path == "/api/v1/services"
-        and request.method == "GET"
+        _compressible(path)
+        and request.method in {"GET", "HEAD"}
         and "accept-encoding" not in response.headers.get("Vary", "").lower()
     ):
         response.headers.add_vary_header("Accept-Encoding")
@@ -415,6 +448,8 @@ def ready() -> JSONResponse:
         database_ok = False
         checks["database_error"] = f"{type(exc).__name__}: {exc}"
     checks["database"] = "ok" if database_ok else "unavailable"
+    # Reported but not fatal: ServiceMap itself still works when ntfy does not.
+    checks["alert_delivery"] = "failing" if _alert_manager and _alert_manager.delivery_error else "ok"
     ok = database_ok and loop_registry.all_healthy()
     return JSONResponse(
         status_code=status.HTTP_200_OK if ok else status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -448,7 +483,7 @@ def meta() -> dict[str, str | int | float | bool]:
         "appops_configured": bool(os.getenv("SERVICEMAP_APPOPS_URL")),
         "auth_mode": auth_mode,
         # What a browser needs before it may change anything.
-        "write_auth": {"token": "admin_token", "oidc": "oidc"}.get(auth_mode, "none"),
+        "write_auth": {"token": "admin_token", "oidc": "oidc"}.get(auth_mode, "none"),  # repopulse:allow-secret (mode label)
     }
 
 
@@ -710,10 +745,18 @@ def maintenance(service_id: str, payload: MaintenanceRequest) -> Service:
 
 
 @app.get("/api/v1/incidents", response_model=IncidentOverview)
-def incidents() -> IncidentOverview:
+def incidents(
+    limit: int = Query(default=100, ge=1, le=1000),
+    before: Annotated[
+        datetime | None, Query(description="Only closed incidents detected before this time")
+    ] = None,
+) -> IncidentOverview:
+    if before is not None and before.tzinfo is None:
+        before = before.replace(tzinfo=UTC)
     sync_incidents(store)
     overview = incident_overview(store)
-    overview.incidents = store.list_incidents(active_only=False)
+    overview.incidents = store.list_incidents(active_only=False, limit=limit, before=before)
+    overview.total_incidents = store.incident_count()
     return overview
 
 
@@ -827,6 +870,14 @@ def export_config(format: str = Query(default="yaml", pattern="^(yaml|json)$")) 
     return Response(content=content, media_type=media_type, headers={"Content-Disposition": f'attachment; filename="servicemap.{extension}"'})
 
 
+@app.post("/api/v1/config/preview")
+def preview_config(payload: ConfigImportRequest) -> dict:
+    try:
+        return preview_import(store, parse_document(payload.content, payload.format), payload.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/api/v1/config/import", response_model=ConfigImportResult)
 def import_config(payload: ConfigImportRequest) -> ConfigImportResult:
     try:
@@ -925,12 +976,13 @@ def discovery_items(run_id: str | None = None) -> list[DiscoveryObservation]:
 @app.get("/api/v1/discovery/suggestions", response_model=list[TopologySuggestion])
 def discovery_suggestions(
     status_filter: str | None = Query(default=None, alias="status"),
+    limit: int = Query(default=500, ge=1, le=5000),
 ) -> list[TopologySuggestion]:
     try:
         suggestion_status = SuggestionStatus(status_filter) if status_filter else None
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Onbekende status van het voorstel") from exc
-    return discovery_store.list_suggestions(status=suggestion_status)
+    return discovery_store.list_suggestions(status=suggestion_status, limit=limit)
 
 
 @app.post("/api/v1/discovery/suggestions/{suggestion_id}/accept", response_model=TopologySuggestion)
@@ -1083,7 +1135,7 @@ def docker_discover(payload: DockerDiscoveryRequest) -> DockerDiscoveryResult:
     _require_configured_discovery_targets(payload.docker_host)
     try:
         return discover_containers(
-            payload.docker_host,
+            payload.docker_host or os.getenv("SERVICEMAP_DOCKER_HOST", "unix:///var/run/docker.sock"),
             store.list_services(),
             appops_url=os.getenv("SERVICEMAP_APPOPS_URL"),
         )

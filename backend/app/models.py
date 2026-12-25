@@ -410,6 +410,15 @@ class IncidentCandidate(BaseModel):
     affected_service_names: list[str] = Field(default_factory=list)
 
 
+class IncidentResolution(StrEnum):
+    RECOVERED = "recovered"
+    MANUAL = "manual"
+    # Closed without proof of recovery: nothing has observed the root for a while.
+    NO_EVIDENCE = "no_evidence"
+    # Monitoring stopped: maintenance, switched off, replaced or service removed.
+    NOT_MONITORED = "not_monitored"
+
+
 class IncidentRecord(BaseModel):
     id: str
     status: IncidentStatus
@@ -425,6 +434,8 @@ class IncidentRecord(BaseModel):
     affected_service_names: list[str] = Field(default_factory=list)
     severity: Criticality = Criticality.MEDIUM
     latest_update_at: datetime
+    # Why the incident closed; None while active and for older records.
+    resolution: IncidentResolution | None = None
 
 
 class IncidentEvent(BaseModel):
@@ -455,6 +466,8 @@ class IncidentOverview(BaseModel):
     degraded_service_ids: list[str]
     down_service_ids: list[str]
     incidents: list[IncidentRecord] = Field(default_factory=list)
+    # All incidents on record; ``incidents`` holds every active one plus a page of closed ones.
+    total_incidents: int = 0
 
 
 class ServiceSource(BaseModel):
@@ -719,7 +732,8 @@ class DemoMutationResult(DemoState):
 
 
 class DockerDiscoveryRequest(BaseModel):
-    docker_host: str = "unix:///var/run/docker.sock"
+    # None means the source from the deployment configuration.
+    docker_host: str | None = None
 
 
 class DockerPort(BaseModel):
@@ -806,6 +820,8 @@ class DiscoveryStatus(BaseModel):
     current: DiscoveryRun | None = None
     last_completed: DiscoveryRun | None = None
     active: bool = False
+    # Every open suggestion; the suggestions route returns a bounded page.
+    open_suggestions: int = 0
 
 
 class DiscoveryResult(DockerDiscoveryResult):

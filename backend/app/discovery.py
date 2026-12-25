@@ -413,7 +413,12 @@ class DiscoveryManager:
 
     def status(self) -> dict[str, object]:
         current, completed = self.discovery_store.status()
-        return {"current": current, "last_completed": completed, "active": current is not None}
+        return {
+            "current": current,
+            "last_completed": completed,
+            "active": current is not None,
+            "open_suggestions": self.discovery_store.open_suggestion_count(),
+        }
 
     def _payload_for_candidate(self, candidate: DockerCandidate, name: str | None = None) -> ServiceCreate:
         suggestion = self._candidate_suggestion(candidate)

@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
+import time
 from dataclasses import dataclass
 from datetime import timedelta
 from uuid import uuid4
 
-from .docker_discovery import appops_inventory, observe_container_health
+from .container_follow import container_names, find_moves
+from .docker_discovery import DockerHealthObservation, appops_inventory, observe_container_health
 from .docker_provider import docker_provider_mode
 from .evidence import appops_health_status, utc_now
+from .incidents import sync_incidents
 from .models import (
     EvidenceProvider,
     EvidenceScope,
@@ -18,14 +22,44 @@ from .models import (
     HealthStatus,
     ProviderHealth,
     ProviderStatus,
+    Service,
 )
 from .store import Store
 
+logger = logging.getLogger("servicemap.observation")
+
+# The read broker refuses a listing when a container changes while it is being
+# read. On a busy host that happens regularly and is over within a second.
+DOCKER_RETRY_DELAYS_SECONDS = (1.0, 3.0, 6.0)
+# Rewrite unchanged evidence once less than this share of its TTL is left.
+OBSERVATION_RENEW_BELOW = 0.75
+
+
+def observe_docker(docker_host: str) -> list[DockerHealthObservation]:
+    """Read Docker health, retrying short refusals within the same cycle.
+
+    Without this one refusal cost a full interval, and a few in a row let the
+    evidence of every Docker service expire at once.
+    """
+
+    for delay in DOCKER_RETRY_DELAYS_SECONDS:
+        try:
+            return observe_container_health(docker_host)
+        except (OSError, RuntimeError) as exc:
+            logger.info("Docker-waarneming mislukt, nieuwe poging over %s s: %s", delay, exc)
+            time.sleep(delay)
+    return observe_container_health(docker_host)
+
 
 def observation_ttl(interval_seconds: int) -> timedelta:
-    """Provider observation TTL with room for one delayed refresh cycle."""
+    """Provider observation TTL with room for a cycle that fails completely.
 
-    return timedelta(seconds=max(150, interval_seconds * 3))
+    A failed cycle with all its retries can take most of a minute. Together
+    with OBSERVATION_RENEW_BELOW at least 3.75 intervals are left after every
+    successful cycle, so one or two failures never turn the topology unknown.
+    """
+
+    return timedelta(seconds=max(150, interval_seconds * 5))
 
 
 def _appops_status(value: str | None) -> HealthStatus | None:
@@ -56,6 +90,8 @@ class ObservationManager:
         self.store = store
         self.interval_seconds = interval_seconds
         self._lock = threading.Lock()
+        # Moves seen in the previous cycle, by service id.
+        self._pending_moves: dict[str, str] = {}
 
     @staticmethod
     def _docker_host() -> str:
@@ -65,17 +101,45 @@ class ObservationManager:
     def _appops_url() -> str | None:
         return os.getenv("SERVICEMAP_APPOPS_URL")
 
+    def _follow_containers(
+        self, services: list[Service], observations: list[DockerHealthObservation]
+    ) -> list[Service]:
+        """Rebind services whose container came back under another name.
+
+        A move has to be seen in two cycles in a row: while a release is busy
+        containers briefly exist under temporary names.
+        """
+
+        known = self.store.container_names()
+        moves = find_moves(services, observations, known)
+        confirmed = [move for move in moves if self._pending_moves.get(move.service_id) == move.new_ref]
+        self._pending_moves = {move.service_id: move.new_ref for move in moves}
+        moved = False
+        for move in confirmed:
+            if self.store.move_service_to_container(
+                move.service_id,
+                old_ref=move.old_ref,
+                new_ref=move.new_ref,
+                compose_project=move.compose_project,
+                container_name=move.container_name,
+            ):
+                moved = True
+                logger.info("%s volgt nu %s (was %s)", move.service_name, move.new_ref, move.old_ref)
+        if moved:
+            services = self.store.list_services()
+        names = container_names(services, observations)
+        self.store.remember_container_names(
+            {service_id: name for service_id, name in names.items() if known.get(service_id) != name}
+        )
+        return services
+
     def refresh(self) -> ObservationResult:
         if self.store.demo_active() or not self._lock.acquire(blocking=False):
             return ObservationResult(skipped=True)
         try:
             now = utc_now()
             valid_until = now + observation_ttl(self.interval_seconds)
-            services_by_ref = {
-                service.source_ref: service
-                for service in self.store.list_services()
-                if service.source_ref
-            }
+            services = self.store.list_services()
             persisted_app_links = self.store.application_evidence_links(EvidenceProvider.APPOPS)
             appops = appops_inventory(self._appops_url())
             if appops.available:
@@ -105,21 +169,29 @@ class ObservationManager:
             }
             docker_count = 0
             try:
-                docker_observations = observe_container_health(self._docker_host())
+                docker_observations = observe_docker(self._docker_host())
                 if (
                     docker_provider_mode() == "broker"
                     and not docker_observations
-                    and any(ref.startswith("docker:") for ref in services_by_ref)
+                    and any((service.source_ref or "").startswith("docker:") for service in services)
                 ):
                     raise ValueError("De Docker-broker gaf geen containers terug voor de ingestelde services")
+                services = self._follow_containers(services, docker_observations)
+                services_by_ref = {service.source_ref: service for service in services if service.source_ref}
+                observed_refs = {item.stable_source_ref for item in docker_observations}
+                missing = sum(
+                    ref.startswith("docker:") and ref not in observed_refs and service.lifecycle.value == "active"
+                    for ref, service in services_by_ref.items()
+                )
                 self.store.set_provider_status(
                     ProviderStatus(
                         provider=EvidenceProvider.DOCKER,
                         status=ProviderHealth.HEALTHY,
                         observed_at=now,
                         valid_until=valid_until,
-                        detail=f"{len(docker_observations)} containers waargenomen",
-                        metadata={"container_count": len(docker_observations)},
+                        detail=f"{len(docker_observations)} containers waargenomen"
+                        + (f"; {missing} bekende services zonder container" if missing else ""),
+                        metadata={"container_count": len(docker_observations), "missing_services": missing},
                     )
                 )
                 for observation in docker_observations:
@@ -153,9 +225,11 @@ class ObservationManager:
                                 "state": observation.state,
                                 "health": observation.health,
                             },
-                        )
+                        ),
+                        renew_below=OBSERVATION_RENEW_BELOW,
                     )
             except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning("Docker-waarneming mislukt: %s", exc)
                 self.store.set_provider_status(
                     ProviderStatus(
                         provider=EvidenceProvider.DOCKER,
@@ -200,7 +274,11 @@ class ObservationManager:
                             },
                         ),
                         service_ids=sorted(service_ids),
+                        renew_below=OBSERVATION_RENEW_BELOW,
                     )
+            # Without this, an outage that only Docker sees stayed out of the
+            # incident journal until a probe finished or someone opened the UI.
+            sync_incidents(self.store)
             return ObservationResult(docker_observations=docker_count, appops_observations=appops_count)
         finally:
             self._lock.release()

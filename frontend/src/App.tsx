@@ -1,5 +1,8 @@
+import { IncidentFacts, Operations, ProbeStrip } from "./Insights";
+import { useTopologyMotion } from "./topology/useTopologyMotion";
 import {
   FormEvent,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useEffect,
@@ -57,6 +60,12 @@ import {
   type SemanticTopology,
 } from "./api";
 import { LivingEdge } from "./LivingEdge";
+import { breakable, downloadText, effectiveStatus, formatDate, hasCurrentNetworkProbe, maintenanceEnd, monitoringLabel, statusLabel } from "./appFormat";
+import { eventMeta } from "./activityView";
+import { ActivityPanel } from "./panels/ActivityPanel";
+import { ChangesPanel } from "./panels/ChangesPanel";
+import { ConfigPanel } from "./panels/ConfigPanel";
+import { SettingsPanel } from "./panels/SettingsPanel";
 import { DemoWalkthrough } from "./demo/DemoWalkthrough";
 import { ServiceNodeView, type ServiceNode, type ServiceNodeData } from "./topology/ServiceNode";
 import {
@@ -81,15 +90,17 @@ import { TopologyCommandBar } from "./topology/TopologyCommandBar";
 import { GraphListView, nodeAriaLabel } from "./topology/GraphListView";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { StatusIcon } from "./components/StatusIcon";
-import { PANEL_LABELS, PROBE_SOURCE_LABELS, runtimeText, criticalityText, formatDateTime, formatNumber, formatTime, modeText, providerHealthText, providerText, statusText } from "./labels";
-import { eventMeta, groupActivity, timeOf } from "./activityView";
+import { PANEL_LABELS, PROBE_SOURCE_LABELS, runtimeText, criticalityText, lifecycleText, evidenceProviderText, REACHABILITY_LABELS, CONFIDENCE_LABELS, FRESHNESS_LABELS, formatDateTime, formatMoment, formatNumber, formatTime, providerHealthText, providerText, statusText, incidentStatusText, itemCount } from "./labels";
 import { ActionsMenu } from "./components/ActionsMenu";
+import { MONITORING_ORDER, STATUS_ORDER, openIncidentText, systemSummary, systemVerdict } from "./systemSummary";
+import { useDisplayPreferences } from "./shell/displayPreferences";
+import { PageHead } from "./shell/PageHead";
+import { SituationRail } from "./shell/SituationRail";
+import { StatusDistribution } from "./shell/StatusDistribution";
 import {
   Activity,
-  Circle,
-  CircleCheck,
+  Contrast,
   Download,
-  Eye,
   FileCode,
   FlaskConical,
   History,
@@ -97,28 +108,26 @@ import {
   Lock,
   LockOpen,
   Menu,
-  MessageSquare,
   Network,
   Plus,
   Radar,
-  RefreshCw,
   Server,
   Settings,
   Siren,
   SlidersHorizontal,
-  Wrench,
+  Waves,
   X,
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import { arrangeTopology, topologyStructureKey } from "./topologyLayout";
+import { arrangeTopology, NODE_HEIGHT, NODE_WIDTH, topologyStructureKey } from "./topologyLayout";
 import {
   createRefreshScheduler,
   type RealtimeEvent,
   type RefreshScheduler,
 } from "./realtime/refreshPlan";
 import { useRealtimeEvents } from "./realtime/useRealtimeEvents";
-import { changedFields, filterSuggestions } from "./auditViewModel";
+import { filterSuggestions } from "./auditViewModel";
 import {
   applicationLocation,
   domainLocation,
@@ -175,35 +184,8 @@ const emptyForm = (): ServiceForm => ({
   maintenance_enabled: false,
 });
 
-const effectiveStatus = (snapshot: ServiceSnapshot): HealthStatus =>
-  snapshot.effective_status ?? snapshot.latest_probe?.status ?? "unknown";
-const statusLabel = (status: HealthStatus) =>
-  status === "unknown" ? "Gezondheid onbekend" : statusText(status);
-/** Spoken summary of the history strip; the dots alone are colour-only. */
-function historySummary(history: { status: string }[]): string {
-  if (!history.length) return "Geen controlegeschiedenis";
-  const tally = new Map<string, number>();
-  for (const item of history) tally.set(item.status, (tally.get(item.status) ?? 0) + 1);
-  const parts = [...tally].map(([status, count]) => `${count} ${status}`).join(", ");
-  return `Laatste ${history.length} controles: ${parts}. Meest recent: ${history[0].status}.`;
-}
-
 /** Shown in the mobile bottom bar; the rest sits behind "More". */
 const PRIMARY_PANELS: Panel[] = ["overview", "topology", "incidents", "services"];
-
-const ACTIVITY_ICONS: Record<string, LucideIcon> = {
-  "incident.opened": Siren,
-  "incident.resolved": CircleCheck,
-  "incident.duplicate_resolved": CircleCheck,
-  "incident.acknowledged": Eye,
-  "incident.updated": RefreshCw,
-  "incident.note": MessageSquare,
-  "service.state_changed": Activity,
-  "service.runtime_observed": Server,
-  "service.maintenance_changed": Wrench,
-  "topology.changed": Network,
-  "flapping.detected": Activity,
-};
 
 const PANEL_ICONS: Record<Panel, LucideIcon> = {
   overview: LayoutDashboard,
@@ -217,36 +199,8 @@ const PANEL_ICONS: Record<Panel, LucideIcon> = {
   settings: Settings,
 };
 
-const formatDate = (value: string | null | undefined) =>
-  value ? formatDateTime(value) : "—";
-const monitoringLabel = (state: MonitoringState) =>
-  ({
-    active_probe: "Actieve controle",
-    docker_health: "Docker-gezondheid",
-    appops_observation: "Waargenomen via AppOps",
-    observed: "Runtime waargenomen",
-    unmonitored: "Niet bewaakt",
-    disabled: "Bewaking uitgeschakeld",
-  })[state];
-const hasCurrentNetworkProbe = (snapshot: ServiceSnapshot) =>
-  snapshot.service.monitoring_state === "active_probe";
-
 const nodeTypes = { service: ServiceNodeView };
 const edgeTypes = { living: LivingEdge };
-
-function downloadText(filename: string, content: string, type: string) {
-  const url = URL.createObjectURL(new Blob([content], { type }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
-
-/** End of a maintenance window ``minutes`` from now; 0 means open-ended. */
-function maintenanceEnd(minutes: number): string | null {
-  return minutes > 0 ? new Date(Date.now() + minutes * 60_000).toISOString() : null;
-}
 
 export default function App() {
   // The URL is the source of the initial navigation and filter state, so a
@@ -315,6 +269,9 @@ export default function App() {
   const [overview, setOverview] = useState<
     import("./api").OverviewSummary | null
   >(null);
+  // The map waits for the first topology answer. Drawing the loose services
+  // first and replacing them a moment later flashed and dropped keyboard focus.
+  const [topologySettled, setTopologySettled] = useState(false);
   const [semanticTopology, setSemanticTopology] =
     useState<SemanticTopology | null>(null);
   const [events, setEvents] = useState<EventRecord[]>([]);
@@ -322,16 +279,19 @@ export default function App() {
   const [demoConfirm, setDemoConfirm] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoStep, setDemoStep] = useState(0);
+  const [configBusy, setConfigBusy] = useState(false);
   const [configText, setConfigText] = useState("version: 1\nservices: []\n");
   const [configFormat, setConfigFormat] = useState<"yaml" | "json">("yaml");
   const [configMode, setConfigMode] = useState<"merge" | "replace">("merge");
-  const [dockerHost, setDockerHost] = useState("unix:///var/run/docker.sock");
+  const [dockerHost, setDockerHost] = useState("");
   const [dockerCandidates, setDockerCandidates] = useState<DockerCandidate[]>(
     [],
   );
   const [dockerBusy, setDockerBusy] = useState(false);
   const [appopsUrl, setAppopsUrl] = useState("");
   const [discoveryRun, setDiscoveryRun] = useState<DiscoveryRun | null>(null);
+  const [olderIncidents, setOlderIncidents] = useState<IncidentRecord[]>([]);
+  const [olderBusy, setOlderBusy] = useState(false);
   const [discoveryStatus, setDiscoveryStatus] =
     useState<DiscoveryStatus | null>(null);
   const [discoveryItems, setDiscoveryItems] = useState<DiscoveryObservation[]>(
@@ -353,7 +313,8 @@ export default function App() {
     compactWidth?.addEventListener("change", updateWidth);
     return () => compactWidth?.removeEventListener("change", updateWidth);
   }, [compactWidth]);
-  const graphListView = graphListPreference ?? (compactViewport && services.length > 32);
+  // On a phone the graph is too small to read, so the list is the default there.
+  const graphListView = graphListPreference ?? compactViewport;
   const [tableFiltersOpen, setTableFiltersOpen] = useState(false);
   const mainRef = useRef<HTMLElement | null>(null);
   const [showMiniMap, setShowMiniMap] = useState(false);
@@ -380,10 +341,34 @@ export default function App() {
   );
   const [lifecycleFilter, setLifecycleFilter] = useState(initialUrl.filters.lifecycle);
   const [focusMode, setFocusMode] = useState(false);
-  const [blastRadius, setBlastRadius] = useState(false);
+  const drillFocus = useRef(false);
   const [topologyMode, setTopologyMode] = useState<TopologyMode>(
     initialUrl.filters.mode as TopologyMode,
   );
+  // The impact filter is the Impact lens, not a separate switch: keeping two
+  // flags let the lens read "Alles" while services stayed hidden.
+  const blastRadius = topologyMode === "impact";
+  const setBlastRadius = useCallback(
+    (on: boolean) =>
+      setTopologyMode((current) => (on ? "impact" : current === "impact" ? "landscape" : current)),
+    [],
+  );
+  /** Zooms the map to the level where a service is drawn and selects it. */
+  const revealService = (serviceId: string) => {
+    const component = semanticTopology?.components.find((item) => item.service_id === serviceId);
+    if (component) {
+      setTopologyLocation(applicationLocation(component.domain_id, component.application_id));
+      setComponentScope(null);
+      drillFocus.current = true;
+    }
+    setSelectedId(serviceId);
+    setSelectedEdgeId(null);
+    resetServiceFilters("all");
+    setTopologyMode("landscape");
+    setBlastRadius(false);
+    setInspectorOpen(true);
+    setPanel("topology");
+  };
   const [applicationFilter, setApplicationFilter] = useState("all");
   const [componentScope, setComponentScope] = useState<{
     label: string;
@@ -392,26 +377,13 @@ export default function App() {
   const [topologyLocation, setTopologyLocation] = useState<TopologyLocation>(
     initialUrl.topology,
   );
-  // Compatibility adapter for legacy non-semantic controls.  Navigation state
-  // itself remains the single TopologyLocation value above.
-  const semanticScope = topologyLocation;
-  const setSemanticScope = (
-    update:
-      | Pick<TopologyLocation, "domainId" | "applicationId">
-      | ((scope: TopologyLocation) => Pick<TopologyLocation, "domainId" | "applicationId">),
-  ) => {
-    setTopologyLocation((current) => {
-      const next = typeof update === "function" ? update(current) : update;
-      if (!next.domainId) return topologyRoot();
-      return next.applicationId
-        ? applicationLocation(next.domainId, next.applicationId)
-        : domainLocation(next.domainId);
-    });
-  };
   // The drawer covers part of the graph: open it for a deep link or an explicit
   // selection, not for the service the app auto-selects on load.
   const [inspectorOpen, setInspectorOpen] = useState(() => Boolean(initialUrl.serviceId || initialUrl.incidentId));
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const incidentAutoOpened = useRef(false);
+  const [walkthroughOpen, setWalkthroughOpen] = useState(false);
+  const { motion, presentation, motionMode, setMotionMode, togglePresentation } = useDisplayPreferences();
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [selectedIncident, setSelectedIncident] =
     useState<IncidentRecord | null>(null);
@@ -436,75 +408,87 @@ export default function App() {
     Record<string, { x: number; y: number }[]>
   >({});
 
+  const [unavailable, setUnavailable] = useState<string[]>([]);
+  const report = useCallback((part: string, failed: boolean) => {
+    setUnavailable(old => old.includes(part) === failed ? old :
+      failed ? [...old, part] : old.filter(key => key !== part));
+  }, []);
+  const discoveryRunId = useRef(0);
   const refreshDiscovery = useCallback(async () => {
-    try {
-      const [status, items, suggestions, evidence, providers, snapshots] = await Promise.all([
-        api.discoveryStatus(),
-        api.discoveryItems(),
-        api.discoverySuggestions("open"),
-        api.topologyEdges(),
-        api.providers(),
-        api.topologySnapshots(),
-      ]);
-      setDiscoveryStatus(status);
-      setDiscoveryRun(status.current ?? status.last_completed);
-      setDiscoveryItems(items);
-      setDiscoverySuggestions(suggestions);
-      setEdgeEvidence(evidence);
-      setProviderStatuses(providers);
+    const id = ++discoveryRunId.current;
+    const read = async <T,>(part: string, request: Promise<T>, apply: (data: T) => void) => {
+      try {
+        const data = await request;
+        if (id === discoveryRunId.current) { apply(data); report(part, false); }
+      } catch { if (id === discoveryRunId.current) report(part, true); }
+    };
+    const tasks: Promise<void>[] = [];
+    if (panel === "discovery" || panel === "overview") {
+      tasks.push(read("Detectie", api.discoveryStatus(), status => {
+        setDiscoveryStatus(status);
+        setDiscoveryRun(status.current ?? status.last_completed);
+      }), read("Voorstellen", api.discoverySuggestions("open"), setDiscoverySuggestions));
+    }
+    if (panel === "discovery") tasks.push(read("Inventarisdetectie", api.discoveryItems(), setDiscoveryItems));
+    if (panel === "topology" || panel === "discovery") {
+      tasks.push(read("Bronnen", api.providers(), setProviderStatuses),
+        read("Relaties", api.topologyEdges(), setEdgeEvidence));
+    }
+    if (panel === "changes") tasks.push(read("Momentopnamen", api.topologySnapshots(), snapshots => {
       setTopologySnapshots(snapshots);
       setSnapshotCheckedAt(Date.now());
       if (!snapshots.length) setTopologyDiff(null);
-      setSelectedSnapshotId((current) =>
-        current && snapshots.some((item) => item.id === current)
-          ? current
-          : snapshots[0]?.id ?? null,
-      );
-    } catch (err) {
-      // Discovery is an optional enrichment path. Keep the primary topology usable
-      // when an older API or an unavailable source is encountered during rollout.
-      setError(
-        err instanceof Error ? err.message : "Detectiestatus laden mislukt",
-      );
-    }
-  }, []);
+      setSelectedSnapshotId(current => current && snapshots.some(item => item.id === current)
+        ? current : snapshots[0]?.id ?? null);
+    }));
+    await Promise.all(tasks);
+  }, [panel, report]);
   useEffect(() => {
-    if (!selectedSnapshotId) return;
-    const index = topologySnapshots.findIndex((item) => item.id === selectedSnapshotId);
+    if (!selectedSnapshotId || panel !== "changes") return;
+    const index = topologySnapshots.findIndex(item => item.id === selectedSnapshotId);
     if (index < 0) return;
     let active = true;
     void api.topologyDiff(selectedSnapshotId, topologySnapshots[index + 1]?.id)
-      .then((diff) => { if (active) setTopologyDiff(diff); })
-      .catch(() => { if (active) setTopologyDiff(null); });
+      .then(diff => { if (active) { setTopologyDiff(diff); report("Verschillen", false); } })
+      .catch(() => { if (active) { setTopologyDiff(null); report("Verschillen", true); } });
     return () => { active = false; };
-  }, [selectedSnapshotId, topologySnapshots]);
+  }, [selectedSnapshotId, topologySnapshots, panel, report]);
 
+  const coreRun = useRef(0);
   const refreshCore = useCallback(async () => {
     try {
-      const semantic = api
-        .semanticTopology()
-        .then(setSemanticTopology)
-        .catch(() => {
-          // The component-level graph remains available while a rolling deploy
-          // brings older API instances forward.
-          setSemanticTopology(null);
+      const id = ++coreRun.current;
+      const read = async <T,>(part: string, request: Promise<T>, apply: (data: T) => void) => {
+        try {
+          const data = await request;
+          if (id === coreRun.current) { apply(data); report(part, false); }
+          return data;
+        } catch { if (id === coreRun.current) report(part, true); }
+      };
+      if (panel === "topology" || panel === "incidents" || panel === "overview") {
+        void read("Topologie", api.semanticTopology(), setSemanticTopology).then(value => {
+          if (!value && id === coreRun.current) setSemanticTopology(null);
+          if (value || id === coreRun.current) setTopologySettled(true);
         });
-      const [nextServices, nextIncident, nextDemo, nextOverview, nextEvents] =
-        await Promise.all([
-          api.listServices(),
-          api.incidents(),
-          api.demoState(),
-          api.overview(),
-          api.events(30),
-        ]);
-      setServices(nextServices);
+      }
+      if (panel === "overview") void read("Overzicht", api.overview(), setOverview);
+      if (panel === "overview" || panel === "activity" || panel === "incidents")
+        void read("Activiteit", api.events(30), setEvents);
+      const incidentRead = read("Incidenten", api.incidents(), setIncident);
+      const demoRead = read("Demo", api.demoState(), setDemo);
+      const nextServices = await read("Services", api.listServices(), setServices);
+      if (id !== coreRun.current || !nextServices) return;
+      setLastUpdatedAt(new Date());
+      setError(null);
+      const [nextDemo, nextIncident] = await Promise.all([demoRead, incidentRead]);
+      if (id !== coreRun.current) return;
+
       setSelectedId((current) =>
         current && !showHiddenRef.current && !nextServices.some((item) => item.service.id === current)
           ? null
           : current,
       );
-      setIncident(nextIncident);
-      setDemo(nextDemo);
+      if (!nextDemo) return;
       if (!nextDemo.active) {
         demoFocusApplied.current = false;
       } else if (!demoFocusApplied.current && nextDemo.root_cause_service_id) {
@@ -514,22 +498,13 @@ export default function App() {
         }
         demoFocusApplied.current = true;
       }
-      if (!nextDemo.active && nextIncident.candidates[0] && window.location.hash === "#/topology") {
+      if (!nextDemo.active && nextIncident?.candidates[0] && window.location.hash === "#/topology") {
         setSelectedId((current) => current ?? nextIncident.candidates[0].service_id);
       }
-      setOverview(nextOverview);
-      setEvents(nextEvents);
-      setError(null);
-      setLastUpdatedAt(new Date());
-      await semantic;
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "ServiceMap vernieuwen mislukt",
-      );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [panel, report]);
 
   const refreshProviders = useCallback(async () => {
     try {
@@ -639,7 +614,6 @@ export default function App() {
 
   useEffect(() => {
     // This starts async API reads; refresh applies its state only after those reads settle.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     void refresh();
   }, [refresh]);
 
@@ -653,7 +627,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!selectedId || !selectedKnown) return;
+    if (!selectedId || !selectedKnown || (panel !== "services" && !(panel === "topology" && inspectorOpen))) return;
     let active = true;
     void Promise.all([
       api.history(selectedId, 48),
@@ -678,7 +652,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [selectedId, selectedKnown, historyRevision]);
+  }, [selectedId, selectedKnown, historyRevision, inspectorOpen, panel]);
 
   const groups = useMemo(
     () =>
@@ -771,7 +745,7 @@ export default function App() {
   ].some((value) => value !== "all");
   const filterSnapshots = useCallback(
     (list: ServiceSnapshot[]) => {
-      const needle = search.toLowerCase();
+      const needle = search.trim().toLowerCase();
       return list.filter((snapshot) => {
         const name =
           `${snapshot.service.name} ${snapshot.service.description ?? ""} ${snapshot.service.tags.join(" ")}`.toLowerCase();
@@ -785,11 +759,38 @@ export default function App() {
     [search, statusFilter, matchesAttributeFilters],
   );
   const filteredServices = useMemo(() => filterSnapshots(services), [services, filterSnapshots]);
+  const searchMatches = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    if (!needle) return [];
+    return services
+      .filter((item) => `${item.service.name} ${item.service.description ?? ""} ${item.service.tags.join(" ")}`.toLowerCase().includes(needle))
+      .slice(0, 6);
+  }, [services, search]);
   // "Show hidden & ignored" lists every service, including the ones the
   // default views exclude, so they can be found and restored.
+  const [sort, setSort] = useState("name");
+  const [saved, setSaved] = useState<string[]>(() => {
+    try {
+      const views: unknown = JSON.parse(localStorage.getItem("sm.views") ?? "[]");
+      return Array.isArray(views) ? views.filter(x => typeof x === "string" && x.startsWith("#/services")).slice(0,8) : [];
+    } catch { return []; }
+  });
+  const saveViews = (views: string[]) => {
+    setSaved(views);
+    try { localStorage.setItem("sm.views", JSON.stringify(views)); }
+    catch { setNotice("Filters alleen bewaard voor deze sessie."); }
+  };
   const tableServices = useMemo(
-    () => (showHidden ? filterSnapshots(hiddenSnapshots) : filteredServices),
-    [showHidden, hiddenSnapshots, filteredServices, filterSnapshots],
+    () => {
+      const rows = showHidden ? filterSnapshots(hiddenSnapshots) : filteredServices;
+      const score = (row: ServiceSnapshot) => {
+        if (sort === "health") return ["down","degraded","recovering","unknown","unmonitored","maintenance","healthy"].indexOf(effectiveStatus(row));
+        if (sort === "latency") return hasCurrentNetworkProbe(row) ? -(row.latest_probe?.latency_ms ?? -Infinity) : Infinity;
+        if (sort === "availability") return row.availability_24h?.uptime_percent ?? Infinity;
+        return 0;
+      };
+      return [...rows].sort((a,b) => score(a)-score(b) || a.service.name.localeCompare(b.service.name,"nl-BE"));
+    }, [showHidden, hiddenSnapshots, filteredServices, filterSnapshots, sort],
   );
   useEffect(() => {
     if (!showHidden) return;
@@ -939,7 +940,7 @@ export default function App() {
               ? topologyLocation.applicationId
               : topologyLocation.domainId,
             topologyMode === "impact" || blastRadius,
-            search,
+            search.trim(),
             statusFilter,
             {
               serviceFacts: (id) => {
@@ -976,11 +977,22 @@ export default function App() {
   // Positions while a node is being dragged; cleared once the saved layout
   // comes back from the server.
   const [dragPositions, setDragPositions] = useState<Record<string, { x: number; y: number }>>({});
+  // React Flow hides a node without known dimensions until it has measured it.
+  // Rebuilding the nodes on every live refresh without passing these on hid the
+  // whole map for a frame, and a focused node lost keyboard focus with it.
+  const [nodeSizes, setNodeSizes] = useState<Record<string, { width: number; height: number }>>({});
   const onNodesChange = useCallback((changes: NodeChange<ServiceNode>[]) => {
     const moved: Record<string, { x: number; y: number }> = {};
+    const sized: Record<string, { width: number; height: number }> = {};
     for (const change of changes) {
       if (change.type === "position" && change.position) moved[change.id] = change.position;
+      if (change.type === "dimensions" && change.dimensions) sized[change.id] = change.dimensions;
     }
+    setNodeSizes((current) =>
+      Object.entries(sized).some(([id, size]) =>
+        current[id]?.width !== size.width || current[id]?.height !== size.height)
+        ? { ...current, ...sized }
+        : current);
     if (Object.keys(moved).length) setDragPositions((current) => ({ ...current, ...moved }));
   }, []);
   // Nodes drawn somewhere other than the automatic layout: their ELK routes
@@ -992,6 +1004,10 @@ export default function App() {
     }
     return ids;
   }, [dragPositions, services]);
+  const incidentNodeIds = useMemo(
+    () => new Set(graphNodes.filter((node) => node.data.rootCause || node.data.impacted).map((node) => node.id)),
+    [graphNodes],
+  );
   const edges = useMemo<Edge[]>(
     () =>
       baseEdges.map((edge) => {
@@ -1002,10 +1018,13 @@ export default function App() {
           hoveredNodeId &&
             (edge.source === hoveredNodeId || edge.target === hoveredNodeId),
         );
+        // The incident path: the root cause's own relations, or at domain and
+        // application level any relation between two nodes the incident touches.
         const incidentPath = Boolean(
-          rootCauseId &&
+          (rootCauseId &&
             (edge.source === rootCauseId || edge.target === rootCauseId) &&
-            (impactIds.has(edge.source) || impactIds.has(edge.target)),
+            (impactIds.has(edge.source) || impactIds.has(edge.target))) ||
+            (incidentNodeIds.has(edge.source) && incidentNodeIds.has(edge.target)),
         );
         return {
           ...edge,
@@ -1026,6 +1045,8 @@ export default function App() {
               touchesSelected ||
               touchesHovered ||
               incidentPath,
+            // Only the incident path carries the travelling light pulse.
+            pulse: incidentPath,
             // Hovering a node fades every relation that does not touch it.
             dimmed: Boolean(hoveredNodeId) && !touchesHovered,
           },
@@ -1035,6 +1056,7 @@ export default function App() {
       baseEdges,
       hoveredNodeId,
       impactIds,
+      incidentNodeIds,
       layoutRoutes,
       movedNodeIds,
       rootCauseId,
@@ -1042,20 +1064,25 @@ export default function App() {
       selectedId,
     ],
   );
+  const verticalMap = topologyLocation.level === "domains" && (compactViewport ||
+    (inspectorOpen && Boolean(selectedId || selectedEdgeId)));
   const graphLayoutKey = useMemo(
     () => topologyStructureKey(graphNodes, edges),
     [graphNodes, edges],
   );
+  // Node IDs alone cannot tell a portrait layout from a landscape layout.
+  const [laidOutVertical, setLaidOutVertical] = useState<boolean | null>(null);
   const autoArrangeGraph = async () => {
-    const layout = await arrangeTopology(graphNodes, edges);
+    const layout = await arrangeTopology(graphNodes, edges, verticalMap);
     setLayoutPositions(layout.positions);
     setLayoutRoutes(layout.routes);
   };
   useEffect(() => {
-    if (!graphNodes.length) return;
+    if (panel !== "topology" || graphListView || !graphNodes.length) return;
     let active = true;
-    void arrangeTopology(graphNodes, edges).then((layout) => {
+    void arrangeTopology(graphNodes, edges, verticalMap).then((layout) => {
       if (!active) return;
+      setLaidOutVertical(verticalMap);
       setLayoutPositions(layout.positions);
       setLayoutRoutes(layout.routes);
     });
@@ -1064,10 +1091,10 @@ export default function App() {
     };
     // Layout work is keyed only by structure; health updates retain positions.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graphLayoutKey]);
+  }, [graphLayoutKey, panel, graphListView, verticalMap]);
   const nodes = useMemo(
     () =>
-      graphNodes.map((node): ServiceNode => {
+      graphNodes.map((node, index): ServiceNode => {
         const service = serviceById.get(node.id)?.service;
         // An operator-pinned position wins over the automatic layout.
         const pinned =
@@ -1077,14 +1104,51 @@ export default function App() {
         return {
           ...node,
           ariaLabel: nodeAriaLabel(node.data),
+          data: node.data.memberIds
+            ? {
+                ...node.data,
+                memberStatuses: node.data.memberIds
+                  .flatMap((id) => {
+                    const member = serviceById.get(id);
+                    return member ? [effectiveStatus(member)] : [];
+                  })
+                  .sort((left, right) => STATUS_ORDER.indexOf(left) - STATUS_ORDER.indexOf(right)),
+              }
+            : node.data,
+          style: { ...node.style, "--i": Math.min(index, 12) } as CSSProperties,
           position: dragPositions[node.id] ?? pinned ?? layoutPositions[node.id] ?? node.position,
         };
       }),
     [graphNodes, layoutPositions, dragPositions, serviceById],
   );
-  function openGraphNode(node: ServiceNode | Node) {
-    setSelectedEdgeId(null);
+  const graphMotion = useTopologyMotion(nodes, edges, { hoveredNodeId, selectedId: inspectorOpen ? selectedId : null,
+    selectedEdgeId: inspectorOpen ? selectedEdgeId : null, animateLayout: motion && !editMode });
+  const measuredNodes = useMemo(
+    () => graphMotion.nodes.map((node) => (nodeSizes[node.id] ? { ...node, measured: nodeSizes[node.id] } : node)),
+    [graphMotion.nodes, nodeSizes],
+  );
+  function openGraphNode(node: ServiceNode | Node, animated = true) {
     const data = node.data as ServiceNodeData;
+    const descends = data.nodeKind === "domain" || data.nodeKind === "application" || node.id.startsWith("app:");
+    const instance = flowInstance.current;
+    const internal = instance?.getInternalNode(node.id);
+    if (descends && animated && motion && instance && internal && !graphListView) {
+      // Dive into the node first, then swap the level underneath.
+      const width = internal.measured.width ?? NODE_WIDTH;
+      const height = internal.measured.height ?? NODE_HEIGHT;
+      document.querySelector(".flow-host")?.classList.add("is-drilling");
+      void instance.setCenter(
+        internal.internals.positionAbsolute.x + width / 2,
+        internal.internals.positionAbsolute.y + height / 2,
+        { zoom: Math.min(instance.getZoom() * 1.9, 2.4), duration: 260 },
+      );
+      window.setTimeout(() => openGraphNode(node, false), 240);
+      // Never leave the map hidden if the level did not change.
+      window.setTimeout(() => document.querySelector(".flow-host")?.classList.remove("is-drilling"), 900);
+      return;
+    }
+    setSelectedEdgeId(null);
+    if (descends) drillFocus.current = true;
     if (data.nodeKind === "domain") {
       setTopologyLocation(domainLocation(node.id));
       setComponentScope(null);
@@ -1125,37 +1189,22 @@ export default function App() {
   );
   const selectedEdge =
     edgeEvidence.find((item) => item.id === selectedEdgeId) ?? null;
+  const selectedRoot = incident?.candidates.find(candidate => candidate.service_id === selectedId);
+  const componentPath = semanticTopology?.components.find(component => component.service_id === selectedId);
   const selectedIsRootCause = Boolean(
     selected &&
-    (demo?.root_cause_service_id === selected.service.id ||
+    (selectedRoot || demo?.root_cause_service_id === selected.service.id ||
       selectedIncident?.root_service_id === selected.service.id),
   );
-  const counts = useMemo(
-    () =>
-      services.reduce(
-        (result, item) => {
-          const key = effectiveStatus(item);
-          result[key] = (result[key] ?? 0) + 1;
-          return result;
-        },
-        {} as Record<string, number>,
-      ),
-    [services],
+  // Every count in the shell, rail, lenses and overview comes from here.
+  const summary = useMemo(
+    () => systemSummary(services, incident, Boolean(lastUpdatedAt)),
+    [services, incident, lastUpdatedAt],
   );
-  const unresolvedComponentCount = useMemo(
-    () => services.filter((item) => matchesStatusFilter(item.direct_status ?? "unknown", "unresolved")).length,
-    [services],
-  );
-  const resolvedComponentCount = services.length - unresolvedComponentCount;
-  const coverageCounts = useMemo(
-    () =>
-      services.reduce<Record<string, number>>((result, item) => {
-        const state = item.service.monitoring_state;
-        result[state] = (result[state] ?? 0) + 1;
-        return result;
-      }, {}),
-    [services],
-  );
+  const counts = summary.byStatus;
+  const unresolvedComponentCount = summary.unresolved;
+  const resolvedComponentCount = summary.resolved;
+  const coverageCounts = summary.coverage;
   const visibleSuggestions = useMemo(
     () => filterSuggestions(discoverySuggestions, {
       query: suggestionSearch,
@@ -1164,14 +1213,36 @@ export default function App() {
     }),
     [discoverySuggestions, suggestionSearch, suggestionConfidence, suggestionType],
   );
+  // The overview holds every active incident and the newest closed ones;
+  // older pages are added on request and never replace fresher records.
+  const allIncidents = useMemo(() => {
+    const current = incident?.incidents ?? [];
+    const known = new Set(current.map((item) => item.id));
+    return [...current, ...olderIncidents.filter((item) => !known.has(item.id))];
+  }, [incident, olderIncidents]);
+  const totalIncidents = Math.max(incident?.total_incidents ?? 0, allIncidents.length);
+  const loadOlderIncidents = async () => {
+    const oldest = allIncidents.filter((item) => item.status === "resolved").at(-1);
+    setOlderBusy(true);
+    try {
+      const page = await api.olderIncidents(oldest?.detected_at ?? new Date().toISOString());
+      // Keep what is loaded now: newer incidents push it off the live page later.
+      setOlderIncidents([...allIncidents, ...page.incidents]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Oudere incidenten laden is mislukt");
+    } finally {
+      setOlderBusy(false);
+    }
+  };
+  const openSuggestionCount = Math.max(discoveryStatus?.open_suggestions ?? 0, discoverySuggestions.length);
   const visibleIncidents = useMemo(
-    () => (incident?.incidents ?? []).filter((item) =>
+    () => allIncidents.filter((item) =>
       (incidentStatusFilter === "all" ||
         (incidentStatusFilter === "active" ? item.status !== "resolved" : item.status === incidentStatusFilter)) &&
       (!incidentSearch.trim() || `${item.title} ${item.root_service_name} ${item.root_cause_reason}`
         .toLowerCase().includes(incidentSearch.trim().toLowerCase())),
     ),
-    [incident, incidentSearch, incidentStatusFilter],
+    [allIncidents, incidentSearch, incidentStatusFilter],
   );
   const selectedDomain = semanticTopology?.domains.find(
     (item) => item.id === topologyLocation.domainId,
@@ -1182,20 +1253,43 @@ export default function App() {
   const activeTopologyFilters: Array<{
     label: string;
     value: string;
+    /** What the chip shows: the value in operator words. */
+    text: string;
     clear: () => void;
   }> = [
-    { label: "Status", value: statusFilter, clear: () => setStatusFilter("all") },
-    { label: "Bewaking", value: monitoringFilter, clear: () => setMonitoringFilter("all") },
-    { label: "Domein", value: domainFilter, clear: () => setDomainFilter("all") },
-    { label: "Applicatie", value: serviceApplicationFilter, clear: () => setServiceApplicationFilter("all") },
-    { label: "Omgeving", value: environmentFilter, clear: () => setEnvironmentFilter("all") },
-    { label: "Kritiek", value: criticalityFilter, clear: () => setCriticalityFilter("all") },
-    { label: "Levenscyclus", value: lifecycleFilter, clear: () => setLifecycleFilter("all") },
+    {
+      label: "Status",
+      value: statusFilter,
+      text: statusFilter === "problems" ? "problemen" : statusFilter === "unresolved" ? "onopgelost" : statusFilter === "all" ? "alle" : statusText(statusFilter).toLowerCase(),
+      clear: () => setStatusFilter("all"),
+    },
+    { label: "Bewaking", value: monitoringFilter, text: monitoringFilter === "all" ? "alle" : monitoringLabel(monitoringFilter).toLowerCase(), clear: () => setMonitoringFilter("all") },
+    { label: "Domein", value: domainFilter, text: domainFilter, clear: () => setDomainFilter("all") },
+    { label: "Applicatie", value: serviceApplicationFilter, text: serviceApplicationFilter, clear: () => setServiceApplicationFilter("all") },
+    { label: "Omgeving", value: environmentFilter, text: environmentFilter, clear: () => setEnvironmentFilter("all") },
+    { label: "Kritiek", value: criticalityFilter, text: criticalityFilter === "all" ? "alle" : criticalityText(criticalityFilter as Criticality).toLowerCase(), clear: () => setCriticalityFilter("all") },
+    { label: "Levenscyclus", value: lifecycleFilter, text: lifecycleText(lifecycleFilter), clear: () => setLifecycleFilter("all") },
   ];
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
+      if (event.key === "Escape" && walkthroughOpen && !target?.closest("dialog")) {
+        setWalkthroughOpen(false);
+        return;
+      }
+      if (
+        event.key === "Escape" &&
+        panel === "topology" &&
+        inspectorOpen &&
+        target &&
+        !["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) &&
+        !target.closest("dialog, .actions-menu, .filter-popover")
+      ) {
+        event.preventDefault();
+        setInspectorOpen(false);
+        return;
+      }
       if (
         !target ||
         panel !== "topology" ||
@@ -1211,7 +1305,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [panel, topologyLocation]);
+  }, [panel, topologyLocation, inspectorOpen, walkthroughOpen]);
 
   // Fit once per view (navigation, mode, demo) after its layout is ready.
   // Health refreshes and services arriving over SSE keep the user's zoom.
@@ -1225,24 +1319,95 @@ export default function App() {
     focusMode,
     blastRadius,
     graphListView,
+    verticalMap,
+    presentation,
     Boolean(semanticGraph),
     Boolean(demo?.active),
   ]);
+  // Few nodes at the top level: let them grow a little into the space.
+  const fitMaxZoom = graphNodes.length <= 4 ? (presentation ? 1.85 : 1.5) : 1.1;
   const layoutReady =
-    graphNodes.length > 0 && graphNodes.every((node) => layoutPositions[node.id]);
+    laidOutVertical === verticalMap && graphNodes.length > 0 && graphNodes.every((node) => layoutPositions[node.id]);
+  const fittedLevel = useRef(topologyLocation.level);
+  const lastLevelFit = useRef<string | null>(null);
   useEffect(() => {
     if (panel !== "topology" || !layoutReady || !flowInstance.current) return;
     if (fittedViewKey.current === viewKey) return;
     fittedViewKey.current = viewKey;
-    const frame = window.requestAnimationFrame(() =>
-      flowInstance.current?.fitView({
-        padding: 0.16,
-        maxZoom: 1,
-        duration: demo?.active ? 240 : 0,
-      }),
-    );
+    lastLevelFit.current = viewKey;
+    // Going a level deeper grows the new level out of the node you opened;
+    // going up settles it from slightly larger. Other view changes just ease.
+    const depth = { domains: 0, applications: 1, components: 2 } as const;
+    const direction = Math.sign(depth[topologyLocation.level] - depth[fittedLevel.current]);
+    fittedLevel.current = topologyLocation.level;
+    const frame = window.requestAnimationFrame(() => {
+      const instance = flowInstance.current;
+      if (!instance) return;
+      document.querySelector(".flow-host")?.classList.remove("is-drilling");
+      if (!motion || !direction) {
+        void instance.fitView({ padding: 0.1, maxZoom: fitMaxZoom, duration: motion ? 320 : 0 });
+        return;
+      }
+      void instance.fitView({ padding: 0.1, maxZoom: fitMaxZoom, duration: 0 }).then(() => {
+        const target = instance.getViewport();
+        const width = document.querySelector(".flow-host")?.clientWidth ?? 0;
+        const height = document.querySelector(".flow-host")?.clientHeight ?? 0;
+        const from = direction > 0 ? 0.72 : 1.3;
+        // Scale around the canvas centre, then ease into the fitted view.
+        void instance
+          .setViewport({
+            zoom: target.zoom * from,
+            x: width / 2 - (width / 2 - target.x) * from,
+            y: height / 2 - (height / 2 - target.y) * from,
+          })
+          .then(() => instance.setViewport(target, { duration: 420 }));
+      });
+    });
     return () => window.cancelAnimationFrame(frame);
-  }, [viewKey, layoutReady, panel, demo?.active]);
+    // fitMaxZoom and motion are read at fit time; the view key drives it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewKey, layoutReady, panel]);
+
+  // After drilling, keyboard focus moves to the selected node (or the first
+  // one) instead of falling back to the page.
+  useEffect(() => {
+    if (!drillFocus.current || panel !== "topology" || !layoutReady) return;
+    // React Flow keeps nodes hidden until measured, so retry for a few frames.
+    let frame = 0;
+    let tries = 0;
+    const attempt = () => {
+      const host = document.querySelector(".flow-host");
+      const target =
+        host?.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(selectedId ?? "")}"]`) ??
+        host?.querySelector<HTMLElement>(".react-flow__node");
+      target?.focus({ preventScroll: true });
+      if ((target && document.activeElement === target) || ++tries > 40) {
+        drillFocus.current = false;
+        return;
+      }
+      frame = window.requestAnimationFrame(attempt);
+    };
+    frame = window.requestAnimationFrame(attempt);
+    return () => window.cancelAnimationFrame(frame);
+  }, [viewKey, layoutReady, panel, selectedId]);
+
+  // The inspector takes a column from the map; refit so nothing slides out of view.
+  const inspectorVisible = inspectorOpen && Boolean(selectedId || selectedEdgeId);
+  useEffect(() => {
+    if (panel !== "topology" || !layoutReady) return;
+    // A level change in the same render already fitted to the new columns.
+    if (lastLevelFit.current === viewKey) {
+      lastLevelFit.current = null;
+      return;
+    }
+    const timer = window.setTimeout(
+      () => flowInstance.current?.fitView({ padding: 0.1, maxZoom: fitMaxZoom, duration: motion ? 320 : 0 }),
+      motion ? 220 : 0,
+    );
+    return () => window.clearTimeout(timer);
+    // The effect above takes care of level changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inspectorVisible, panel, viewKey]);
 
   const clearMessages = () => {
     setError(null);
@@ -1598,17 +1763,26 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
       setError(err instanceof Error ? err.message : "Exporteren mislukt");
     }
   };
+  const loadCurrentConfig = async () => {
+    clearMessages();
+    try {
+      setConfigText(await api.exportConfig(configFormat));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Configuratie laden mislukt");
+    }
+  };
   const importConfig = async () => {
     if (
       configMode === "replace" &&
       !window.confirm(
-        `Vervangen verwijdert alle ${services.length} huidige services, samen met elk incident en elke gebeurtenis, ` +
+        `Vervangen verwijdert alle huidige services, samen met elk incident en elke gebeurtenis, ` +
           "en houdt alleen de services uit dit document over. Dit kan niet ongedaan worden gemaakt. Doorgaan?",
       )
     )
       return;
     clearMessages();
     try {
+      setConfigBusy(true);
       const result = await api.importConfig(
         configText,
         configFormat,
@@ -1621,13 +1795,13 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Importeren mislukt");
-    }
+    } finally { setConfigBusy(false); }
   };
   const discoverDocker = async () => {
     clearMessages();
     setDockerBusy(true);
     try {
-      const result = await api.discoverDocker(dockerHost);
+      const result = await api.discoverDocker(dockerHost || undefined);
       setDockerCandidates(result.candidates);
       setNotice(
         `${result.candidates.length} Docker-containers gevonden om na te kijken.`,
@@ -1863,6 +2037,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
         : [...current.depends_on, dependencyId],
     }));
   const openIncident = async (item: IncidentRecord) => {
+    setIncidentDetail(null);
     setSelectedIncident(item);
     setSelectedId(item.root_service_id);
     setPanel("incidents");
@@ -1874,6 +2049,24 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
       );
     }
   };
+  // Entering the incidents workspace opens the newest active incident once,
+  // so the detail column is never empty while something is burning. Back
+  // navigation that clears the selection is respected for the rest of the visit.
+  useEffect(() => {
+    if (panel !== "incidents") {
+      incidentAutoOpened.current = false;
+      return;
+    }
+    if (incidentDetail || selectedIncident || incidentAutoOpened.current) return;
+    const first = visibleIncidents.find((item) => item.status !== "resolved");
+    if (!first) return;
+    // Deferred so the effect only schedules; the click-equivalent runs after render.
+    const timer = window.setTimeout(() => {
+      incidentAutoOpened.current = true;
+      void openIncident(first);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [panel, incidentDetail, selectedIncident, visibleIncidents]);
   // --- URL synchronisation -------------------------------------------------
   const [pendingIncidentId, setPendingIncidentId] = useState<string | null>(
     initialUrl.incidentId,
@@ -1977,6 +2170,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
     if (!selectedIncident) return;
     try {
       const detail = await api.acknowledgeIncident(selectedIncident.id);
+      setNotice("Incident bevestigd.");
       setSelectedIncident(detail.incident);
       setIncidentDetail(detail);
       await refresh();
@@ -2218,238 +2412,40 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
     setAlertSettings((current) => (current ? { ...current, [key]: value } : current));
 
   const renderSettings = () => (
-    <section className="panel-section settings-panel">
-      <span className="eyebrow">Instellingen</span>
-      <h2>Incidentmeldingen (ntfy)</h2>
-      {writeAuth === "admin_token" && !editUnlocked ? (
-        <div className="locked-note">
-          <p className="muted">Meldingsinstellingen en back-ups vragen het beheerderstoken.</p>
-          <button className="primary" onClick={() => setUnlockOpen(true)}>
-            <LockOpen size={16} aria-hidden="true" />
-            Bewerken ontgrendelen
-          </button>
-        </div>
-      ) : !alertSettings ? (
-        <p className="muted">Instellingen laden…</p>
-      ) : (
-        <form className="settings-form" onSubmit={(event) => void saveAlerts(event)}>
-          <label className="checkbox-field">
-            <input
-              type="checkbox"
-              checked={alertSettings.enabled}
-              onChange={(event) => updateAlert("enabled", event.target.checked)}
-            />
-            Incidentmeldingen versturen
-          </label>
-          <label>
-            ntfy-server
-            <input
-              type="url"
-              value={alertSettings.ntfy_server}
-              onChange={(event) => updateAlert("ntfy_server", event.target.value)}
-            />
-          </label>
-          <label>
-            Topic
-            <input
-              value={alertSettings.ntfy_topic}
-              pattern="[A-Za-z0-9_-]+"
-              placeholder="servicemap-alerts"
-              onChange={(event) => updateAlert("ntfy_topic", event.target.value)}
-            />
-            <small>Op een publieke server is de topicnaam het geheim: kies iets dat moeilijk te raden is.</small>
-          </label>
-          <label>
-            Toegangstoken (optioneel)
-            <input
-              type="password"
-              autoComplete="off"
-              value={alertToken}
-              placeholder={alertSettings.ntfy_token_set ? "Opgeslagen — laat leeg om te behouden" : "Geen"}
-              onChange={(event) => setAlertToken(event.target.value)}
-            />
-          </label>
-          <label>
-            Melden vanaf ernst
-            <select
-              value={alertSettings.min_severity}
-              onChange={(event) => updateAlert("min_severity", event.target.value as Criticality)}
-            >
-              <option value="low">Laag en hoger</option>
-              <option value="medium">Gemiddeld en hoger</option>
-              <option value="high">Hoog en hoger</option>
-              <option value="critical">Alleen kritiek</option>
-            </select>
-          </label>
-          <label>
-            Wachten voor melden (seconden)
-            <input
-              type="number"
-              min={0}
-              max={3600}
-              value={alertSettings.delay_seconds}
-              onChange={(event) => updateAlert("delay_seconds", Number(event.target.value))}
-            />
-            <small>Incidenten die binnen deze tijd herstellen, blijven stil.</small>
-          </label>
-          <label>
-            Herinneren om de (minuten, 0 = nooit)
-            <input
-              type="number"
-              min={0}
-              max={1440}
-              value={alertSettings.reminder_minutes}
-              onChange={(event) => updateAlert("reminder_minutes", Number(event.target.value))}
-            />
-          </label>
-          <label className="checkbox-field">
-            <input
-              type="checkbox"
-              checked={alertSettings.notify_resolved}
-              onChange={(event) => updateAlert("notify_resolved", event.target.checked)}
-            />
-            Ook melden als een incident is opgelost
-          </label>
-          <label>
-            ServiceMap-adres voor links (optioneel)
-            <input
-              type="url"
-              value={alertSettings.public_url}
-              placeholder="http://127.0.0.1:1253"
-              onChange={(event) => updateAlert("public_url", event.target.value)}
-            />
-          </label>
-          {alertMessage && <p className="muted" role="status">{alertMessage}</p>}
-          <div className="button-row">
-            <button className="primary" type="submit" disabled={alertBusy}>Opslaan</button>
-            <button type="button" className="ghost" disabled={alertBusy} onClick={() => void sendTestAlert()}>
-              Testmelding versturen
-            </button>
-          </div>
-        </form>
-      )}
-      <h2>Back-ups</h2>
-      {backups === null ? (
-        <p className="muted">
-          {writeAuth === "admin_token" && !editUnlocked ? "Ontgrendel bewerken om back-ups te beheren." : "Back-ups laden…"}
-        </p>
-      ) : (
-        <>
-          <p className="muted compact">
-            Gecontroleerde kopieën in /data/backups, dagelijks geschreven en geroteerd. Bij terugzetten wordt eerst een veiligheidskopie van de huidige gegevens bewaard.
-          </p>
-          <div className="button-row">
-            <button disabled={backupBusy} onClick={() => void backupNow()}>
-              {backupBusy ? "Bezig…" : "Nu back-uppen"}
-            </button>
-          </div>
-          {backupMessage && <p className="muted" role="status">{backupMessage}</p>}
-          <ul className="backup-list">
-            {backups.map((item) => (
-              <li key={item.name}>
-                <span>
-                  <strong>{formatDate(item.created_at)}</strong>
-                  <small>
-                    {item.kind === "pre-restore" ? "Voor een terugzetting" : "Back-up"} ·{" "}
-                    {formatNumber(item.size_bytes / 1024 / 1024, 1)} MB
-                  </small>
-                </span>
-                <button className="ghost compact-button" onClick={() => void downloadBackup(item.name)}>
-                  Downloaden
-                </button>
-                <button
-                  className="danger compact-button"
-                  disabled={backupBusy}
-                  onClick={() => void restoreFromBackup(item)}
-                >
-                  Terugzetten
-                </button>
-              </li>
-            ))}
-            {!backups.length && <li className="muted">Nog geen back-ups.</li>}
-          </ul>
-        </>
-      )}
-    </section>
+    <SettingsPanel
+      locked={writeAuth === "admin_token" && !editUnlocked}
+      onUnlock={() => setUnlockOpen(true)}
+      alertSettings={alertSettings}
+      updateAlert={updateAlert}
+      alertToken={alertToken}
+      onAlertTokenChange={setAlertToken}
+      onSaveAlerts={(event) => void saveAlerts(event)}
+      onTestAlert={() => void sendTestAlert()}
+      alertMessage={alertMessage}
+      alertBusy={alertBusy}
+      backups={backups}
+      backupBusy={backupBusy}
+      backupMessage={backupMessage}
+      onBackupNow={() => void backupNow()}
+      onDownloadBackup={(name) => void downloadBackup(name)}
+      onRestore={(backup) => void restoreFromBackup(backup)}
+    />
   );
 
   const renderActivity = () => (
-    <section className="panel-section activity-panel">
-      <div className="panel-heading">
-        <div>
-          <span className="eyebrow">Activiteit</span>
-          <h2>Gebeurtenissenlogboek</h2>
-        </div>
-        <label>
-          Type
-          <select value={activityFamily} onChange={(event) => setActivityFamily(event.target.value)}>
-            <option value="">Alle gebeurtenissen</option>
-            <option value="incident.">Incidenten</option>
-            <option value="service.">Servicestatus en onderhoud</option>
-            <option value="topology.">Topologiewijzigingen</option>
-            <option value="flapping.">Wisselvallig</option>
-          </select>
-        </label>
-      </div>
-      <div className="activity-days">
-        {groupActivity(activityEvents).map((day) => (
-          <section key={day.key} className="activity-day" aria-label={day.label}>
-            <h3>{day.label}</h3>
-            <ol className="activity-list">
-              {day.rows.map((row) => {
-                const meta = eventMeta(row.type);
-                const Icon = ACTIVITY_ICONS[row.type] ?? Circle;
-                const rowServices = row.serviceIds
-                  .map((id) => serviceById.get(id)?.service)
-                  .filter((item): item is NonNullable<typeof item> => Boolean(item));
-                return (
-                  <li key={row.id} className={`activity-row tone-${meta.tone}`}>
-                    <time dateTime={row.createdAt}>{timeOf(row.createdAt)}</time>
-                    <span className="activity-icon">
-                      <Icon size={15} aria-hidden="true" />
-                    </span>
-                    <span className="activity-text">
-                      <strong>{meta.label}</strong>
-                      {row.count > 1 && <span className="activity-count">×{row.count}</span>}
-                      <span className="activity-message">{row.message}</span>
-                    </span>
-                    {rowServices.length > 0 && (
-                      <span className="activity-services">
-                        {rowServices.slice(0, 6).map((service) => (
-                          <button
-                            key={service.id}
-                            className="ghost compact-button"
-                            onClick={() => {
-                              setSelectedId(service.id);
-                              setPanel("services");
-                            }}
-                          >
-                            {service.name}
-                          </button>
-                        ))}
-                        {rowServices.length > 6 && (
-                          <span className="activity-more">+{rowServices.length - 6} meer</span>
-                        )}
-                      </span>
-                    )}
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
-        ))}
-      </div>
-      {!activityEvents.length && (
-        <p className="muted" role="status">
-          {activityBusy ? "Gebeurtenissen laden…" : activityFamily ? "Geen gebeurtenissen van dit type." : "Geen gebeurtenissen geregistreerd."}
-        </p>
-      )}
-      {!activityExhausted && activityEvents.length > 0 && (
-        <button className="ghost" disabled={activityBusy} onClick={() => void loadActivity(true)}>
-          {activityBusy ? "Laden…" : "Oudere gebeurtenissen laden"}
-        </button>
-      )}
-    </section>
+    <ActivityPanel
+      events={activityEvents}
+      family={activityFamily}
+      onFamilyChange={setActivityFamily}
+      busy={activityBusy}
+      exhausted={activityExhausted}
+      onLoadMore={() => void loadActivity(true)}
+      serviceById={serviceById}
+      onOpenService={(serviceId) => {
+        setSelectedId(serviceId);
+        setPanel("services");
+      }}
+    />
   );
 
   const renderEdgeInspector = () => {
@@ -2469,7 +2465,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
       >
         <div className="inspector-title">
           <div>
-            <span className="eyebrow">Relatie-inspector</span>
+            <span className="inspector-kind">Relatie</span>
             <h3>
               {source?.name ?? "Onbekend"} →{" "}
               {target?.name ?? selectedEdge.target_ref ?? "Onbekend"}
@@ -2544,11 +2540,32 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
     );
   };
 
+  /** One sentence on why a service has its current health, in operator words. */
+  const healthReasonText = (snapshot: ServiceSnapshot): string => {
+    const resolution = snapshot.health_resolution;
+    const evidence = snapshot.health_evidence.find((item) => item.id === resolution.selected_evidence_id);
+    if (!resolution.selected_provider) {
+      return snapshot.service.monitoring_state === "unmonitored"
+        ? "Er is geen bewaking ingesteld, dus ServiceMap kan de gezondheid niet vaststellen."
+        : "Er is geen actueel signaal dat de gezondheid bevestigt.";
+    }
+    const source = evidenceProviderText(resolution.selected_provider);
+    const when = evidence ? ` om ${formatTime(evidence.observed_at)}` : "";
+    const certainty = evidence && evidence.confidence < 1 ? ` (zekerheid ${formatNumber(evidence.confidence * 100)}%)` : "";
+    const inherited = snapshot.direct_status !== effectiveStatus(snapshot)
+      ? ` Zelf is de service ${statusLabel(snapshot.direct_status).toLowerCase()}; de status komt van een afhankelijkheid.`
+      : "";
+    return `${source} meldde ${statusLabel(snapshot.direct_status).toLowerCase()}${when}${certainty}.${inherited}`;
+  };
   const renderInspector = () => (
     <section className="panel-section inspector-section">
       <div className="inspector-title">
         <div>
-          <span className="eyebrow">Inspector</span>
+          {selected && (
+            <span className="inspector-kind">
+              {[selected.service.application ?? selected.service.group, selected.service.kind.toUpperCase()].filter(Boolean).join(", ")}
+            </span>
+          )}
           <h3>{selected?.service.name ?? "Selecteer een service"}</h3>
         </div>
         {selected && (
@@ -2564,31 +2581,36 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
         </p>
       ) : (
         <>
-          <div className="inspector-callout current-evidence-callout">
-            <strong>Waarom {statusLabel(effectiveStatus(selected))} nu?</strong>
-            <span>{selected.health_resolution.explanation || "Er is geen actuele verklaring voor de gezondheid beschikbaar."}</span>
-            <small>
-              {selected.health_resolution.selected_provider?.replaceAll("_", " ") ?? "Geen geselecteerd bewijs"}
-              {selected.health_resolution.selected_evidence_id
-                ? ` · ${formatDate(selected.health_evidence.find((item) => item.id === selected.health_resolution.selected_evidence_id)?.observed_at)}`
-                : ""}
-            </small>
+          <div className="inspector-callout current-evidence-callout" title={selected.health_resolution.explanation || undefined}>
+            <strong>Waarom {statusLabel(effectiveStatus(selected)).toLowerCase()}?</strong>
+            <span>{healthReasonText(selected)}</span>
           </div>
           {panel === "topology" && !nodes.some((node) => node.id === selected.service.id) && (
-            <p className="muted compact">De geselecteerde service valt buiten dit grafiekniveau. Open de applicatie of gebruik Services om de component in context te bekijken.</p>
+            <p className="muted compact inspector-offmap">
+              {componentPath ? <>
+                <button className="text-button" onClick={()=>setTopologyLocation(topologyRoot())}>Infrastructuur</button> ›
+                <button className="text-button" onClick={()=>setTopologyLocation(domainLocation(componentPath.domain_id))}>
+                  {semanticTopology?.domains.find(d=>d.id===componentPath.domain_id)?.name ?? "Domein"}
+                </button> ›
+                <button className="text-button" onClick={()=>setTopologyLocation(applicationLocation(componentPath.domain_id,componentPath.application_id))}>
+                  {semanticTopology?.applications.find(a=>a.id===componentPath.application_id)?.name ?? "Applicatie"}
+                </button> › {selected.service.name}
+              </> : "Deze service staat op een dieper niveau van de kaart."}{" "}
+              <button className="text-button" onClick={() => revealService(selected.service.id)}>Op de kaart tonen</button>
+            </p>
           )}
           {selectedIsRootCause && (
             <div className="inspector-callout root-cause-callout">
               <strong>Waarschijnlijke hoofdoorzaak</strong>
               <span>
-                {demo?.affected_count ??
+                {selectedRoot?.affected_service_ids.length ?? demo?.affected_count ??
                   selectedIncident?.affected_service_ids.length ??
                   0}{" "}
                 afhankelijke services worden geraakt.
               </span>
               <small>
                 {(
-                  demo?.affected_service_names ??
+                  selectedRoot?.affected_service_names ?? demo?.affected_service_names ??
                   selectedIncident?.affected_service_names ??
                   []
                 ).join(" · ")}
@@ -2622,199 +2644,54 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               )}
             </div>
           )}
+          {hasCurrentHistory && !!history.length && (
+            <ProbeStrip items={history} />
+          )}
+          {/* The answer first: the facts an operator acts on. */}
           <dl className="detail-grid">
-            <div>
-              <dt>Effectieve gezondheid</dt>
-              <dd className={`status-${effectiveStatus(selected)}`}>
-                <StatusIcon status={effectiveStatus(selected)} />{" "}
-                {statusLabel(effectiveStatus(selected))}
-              </dd>
-            </div>
-            <div>
-              <dt>Directe gezondheid</dt>
-              <dd>
-                <StatusIcon status={selected.direct_status} />{" "}
-                {statusLabel(selected.direct_status)}
-              </dd>
-            </div>
+            {selected.direct_status !== effectiveStatus(selected) && (
+              <div>
+                <dt>Eigen gezondheid</dt>
+                <dd>
+                  <StatusIcon status={selected.direct_status} /> {statusLabel(selected.direct_status)}
+                </dd>
+              </div>
+            )}
             <div>
               <dt>Bewaking</dt>
-              <dd>
-                {selected.service.monitoring_state.replace("_", " ")} ·{" "}
-                {PROBE_SOURCE_LABELS[selected.service.probe_source] ?? selected.service.probe_source}
-              </dd>
-            </div>
-            <div>
-              <dt>Bereikbaarheid</dt>
-              <dd>
-                {selected.service.probe_reachability.replace("_", " ")} ·{" "}
-                {selected.service.probe_confidence}
-              </dd>
-            </div>
-            <div>
-              <dt>Runtime</dt>
-              <dd>
-                {selected.service.runtime_state ? runtimeText(selected.service.runtime_state) : "—"}
-                {selected.service.runtime_health
-                  ? ` · ${selected.service.monitoring_state === "appops_observation" ? "AppOps" : "Docker"} ${runtimeText(selected.service.runtime_health)}`
-                  : ""}
-              </dd>
-            </div>
-            <div>
-              <dt>Applicatie</dt>
-              <dd>
-                {selected.service.application ?? selected.service.group ?? "—"}
-              </dd>
+              <dd>{monitoringLabel(selected.service.monitoring_state)}</dd>
             </div>
             <div>
               <dt>Doel</dt>
-              <dd>
-                {selected.service.url ??
-                  `${selected.service.host ?? "—"}${selected.service.port ? `:${selected.service.port}` : ""}`}
-              </dd>
-            </div>
-            <div>
-              <dt>Controle</dt>
-              <dd>
-                {selected.service.kind.toUpperCase()} ·{" "}
-                {hasCurrentNetworkProbe(selected) &&
-                selected.latest_probe?.latency_ms != null
-                  ? `${selected.latest_probe.latency_ms} ms`
-                  : selected.latest_probe
-                    ? "Historische controlegegevens"
-                    : "—"}
+              <dd className="detail-mono">
+                {breakable(
+                  selected.service.url ??
+                    `${selected.service.host ?? "—"}${selected.service.port ? `:${selected.service.port}` : ""}`,
+                )}
               </dd>
             </div>
             <div>
               <dt>{hasCurrentNetworkProbe(selected) ? "Laatste controle" : "Controlegeschiedenis"}</dt>
               <dd>
                 {selected.latest_probe
-                  ? `${hasCurrentNetworkProbe(selected) ? "Actueel" : "Historisch"} · ${formatDate(selected.latest_probe.checked_at)}`
+                  ? `${formatMoment(selected.latest_probe.checked_at)}${hasCurrentNetworkProbe(selected) ? (selected.latest_probe.latency_ms != null ? ` · ${selected.latest_probe.latency_ms} ms` : "") : " · historisch"}`
                   : "—"}
               </dd>
             </div>
             <div>
-              <dt>Volgende gepland</dt>
-              <dd>{hasCurrentNetworkProbe(selected) ? formatDate(selected.next_probe_at) : "Geen actieve controle"}</dd>
-            </div>
-            <div>
-              <dt>Beschikbaarheid</dt>
+              <dt>Beschikbaarheid 24u</dt>
               <dd>
-                {hasCurrentNetworkProbe(selected) &&
-                hasCurrentHistory &&
-                availability[24]?.uptime_percent != null
-                  ? `${availability[24]?.uptime_percent}% (24h)`
-                  : selected.latest_probe
-                    ? "Historische controlegegevens"
-                    : "—"}
+                {hasCurrentNetworkProbe(selected) && hasCurrentHistory && availability[24]?.uptime_percent != null
+                  ? `${formatNumber(availability[24].uptime_percent, 1)}%`
+                  : "—"}
               </dd>
             </div>
             <div>
-              <dt>7d / 30d</dt>
-              <dd>
-                {hasCurrentNetworkProbe(selected) && hasCurrentHistory
-                  ? `${availability[168]?.uptime_percent ?? "—"}% / ${availability[720]?.uptime_percent ?? "—"}%`
-                  : "Niet actueel"}
-              </dd>
-            </div>
-            <div>
-              <dt>Storingen / herstel</dt>
-              <dd>
-                {selected.service.failure_streak} /{" "}
-                {selected.service.recovery_streak}
-              </dd>
-            </div>
-            <div>
-              <dt>Afhankelijkheden</dt>
-              <dd>{selected.service.depends_on.length}</dd>
-            </div>
-            <div>
-              <dt>Directe afhankelijken</dt>
-              <dd>{directDependents.get(selected.service.id)?.length ?? 0}</dd>
-            </div>
-            <div>
-              <dt>Groep / omgeving</dt>
-              <dd>
-                {selected.service.group ?? "—"} /{" "}
-                {selected.service.environment ?? "—"}
-              </dd>
-            </div>
-            <div>
-              <dt>Categorie / levenscyclus</dt>
-              <dd>
-                {selected.service.category.replace("_", " ")} /{" "}
-                {selected.service.lifecycle}
-              </dd>
-            </div>
-            <div>
-              <dt>Detectiebron</dt>
-              <dd>
-                {selected.service.source_type
-                  ? `${selected.service.source_type} · ${selected.service.source_ref ?? "—"}`
-                  : "Handmatig"}
-              </dd>
-            </div>
-            <div>
-              <dt>Laatst gezien</dt>
-              <dd>{formatDate(selected.service.last_seen_at)}</dd>
+              <dt title="Hoeveel services deze nodig heeft, en hoeveel ervan afhangen">Afhankelijk van / door</dt>
+              <dd>{selected.service.depends_on.length} / {directDependents.get(selected.service.id)?.length ?? 0}</dd>
             </div>
           </dl>
-          {hasCurrentNetworkProbe(selected) && selected.latest_probe && <p className="probe-detail">{selected.latest_probe.detail}</p>}
-          <div className="evidence-list health-evidence-list">
-            <strong>Gezondheidsbewijs</strong>
-            <small>
-              {selected.health_resolution.selected_provider
-                ? `${selected.health_resolution.selected_provider} geselecteerd${selected.health_resolution.conflict ? " · tegenstrijdige signalen bewaard" : ""}`
-                : `No current component signal selected · ${selected.health_resolution.reason_code.replaceAll("_", " ")}`}
-            </small>
-            <small>{selected.health_resolution.explanation}</small>
-            {selected.health_evidence.slice(0, 8).map((item) => (
-              <small key={item.id}>
-                {item.scope} · {item.provider} · {statusLabel(item.status)} · {item.freshness} · {formatNumber(item.confidence * 100)}% · {formatDate(item.observed_at)}
-              </small>
-            ))}
-          </div>
-          {!!selected.sources.length && (
-            <div className="evidence-list">
-              <strong>Bronnen</strong>
-              {selected.sources.map((source) => (
-                <small key={source.id}>
-                  {source.source_type}: {source.source_name ?? source.source_id}{" "}
-                  · {source.lifecycle}
-                </small>
-              ))}
-            </div>
-          )}
-          {!!selected.evidence.length && (
-            <div className="evidence-list">
-              <strong>Bewijs voor relaties</strong>
-              {selected.evidence
-                .filter((item) => item.active)
-                .map((item) => (
-                  <small key={item.id}>
-                    {item.confidence} · {item.explanation}
-                  </small>
-                ))}
-            </div>
-          )}
-          {hasCurrentHistory && !!history.length && (
-            <div
-              className="history-strip"
-              title="Controlegeschiedenis, van oud naar nieuw"
-              role="img"
-              aria-label={historySummary(history)}
-            >
-              {[...history].reverse().map((item) => (
-                <i
-                  key={item.id}
-                  className={`history-dot status-${item.status}`}
-                  title={`${item.status} · ${formatDate(item.checked_at)}`}
-                  aria-hidden="true"
-                />
-              ))}
-            </div>
-          )}
-          <div className="button-row wrap">
+          <div className="button-row wrap inspector-actions">
             <button
               onClick={() => void probe(selected.service.id)}
               disabled={
@@ -2822,14 +2699,13 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
                 Boolean(demo?.active) ||
                 !hasCurrentNetworkProbe(selected)
               }
+              title={demo?.active ? "In de demo zijn controles synthetisch" : undefined}
             >
-              {demo?.active
-                ? "Synthetische gegevens"
-                : busyId === selected.service.id
-                  ? "Controleren…"
-                  : hasCurrentNetworkProbe(selected)
-                    ? "Nu controleren"
-                    : "Geen actieve controle"}
+              {busyId === selected.service.id
+                ? "Controleren…"
+                : hasCurrentNetworkProbe(selected)
+                  ? "Nu controleren"
+                  : "Geen actieve controle"}
             </button>
             {!hasCurrentNetworkProbe(selected) && (
               <button className="ghost" onClick={() => beginEdit(selected)}>
@@ -2848,6 +2724,110 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               Verwijderen
             </button>
           </div>
+          <details className="inspector-more">
+            <summary>Meer gegevens</summary>
+            <dl className="detail-grid">
+              <div>
+                <dt>Bereikbaarheid</dt>
+                <dd>
+                  {REACHABILITY_LABELS[selected.service.probe_reachability] ?? selected.service.probe_reachability} ·{" "}
+                  {CONFIDENCE_LABELS[selected.service.probe_confidence] ?? selected.service.probe_confidence}
+                </dd>
+              </div>
+              <div>
+                <dt>Endpoint</dt>
+                <dd>{selected.service.kind.toUpperCase()} · {PROBE_SOURCE_LABELS[selected.service.probe_source] ?? selected.service.probe_source}</dd>
+              </div>
+              <div>
+                <dt>Runtime</dt>
+                <dd>
+                  {selected.service.runtime_state ? runtimeText(selected.service.runtime_state) : "—"}
+                  {selected.service.runtime_health
+                    ? ` · ${selected.service.monitoring_state === "appops_observation" ? "AppOps" : "Docker"} ${runtimeText(selected.service.runtime_health)}`
+                    : ""}
+                </dd>
+              </div>
+              <div>
+                <dt>Applicatie</dt>
+                <dd>{selected.service.application ?? selected.service.group ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Volgende controle</dt>
+                <dd>{hasCurrentNetworkProbe(selected) ? formatDate(selected.next_probe_at) : "Geen actieve controle"}</dd>
+              </div>
+              <div>
+                <dt>7 / 30 dagen</dt>
+                <dd>
+                  {hasCurrentNetworkProbe(selected) && hasCurrentHistory
+                    ? [168, 720].map((hours) => {
+                        const uptime = availability[hours]?.uptime_percent;
+                        return uptime == null ? "—" : `${formatNumber(uptime, 1)}%`;
+                      }).join(" / ")
+                    : "Niet actueel"}
+                </dd>
+              </div>
+              <div>
+                <dt>Storingen / herstel</dt>
+                <dd>{selected.service.failure_streak} / {selected.service.recovery_streak}</dd>
+              </div>
+              <div>
+                <dt>Groep / omgeving</dt>
+                <dd>{selected.service.group ?? "—"} / {selected.service.environment ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Kriticiteit / levenscyclus</dt>
+                <dd>{criticalityText(selected.service.criticality)} / {lifecycleText(selected.service.lifecycle)}</dd>
+              </div>
+              <div>
+                <dt>Detectiebron</dt>
+                <dd>
+                  {selected.service.source_type
+                    ? `${selected.service.source_type} · ${selected.service.source_ref ?? "—"}`
+                    : "Handmatig"}
+                </dd>
+              </div>
+              <div>
+                <dt>Laatst gezien</dt>
+                <dd>{formatDate(selected.service.last_seen_at)}</dd>
+              </div>
+            </dl>
+            {hasCurrentNetworkProbe(selected) && selected.latest_probe && <p className="probe-detail">{selected.latest_probe.detail}</p>}
+          </details>
+          <details className="inspector-more evidence-list health-evidence-list">
+            <summary>Gezondheidsbewijs</summary>
+            <small>
+              {selected.health_resolution.selected_provider
+                ? `${evidenceProviderText(selected.health_resolution.selected_provider)} gekozen${selected.health_resolution.conflict ? " · tegenstrijdige signalen bewaard" : ""}`
+                : "Geen actueel componentsignaal gekozen"}
+            </small>
+            {selected.health_evidence.slice(0, 8).map((item) => (
+              <small key={item.id}>
+                {evidenceProviderText(item.provider)} · {statusLabel(item.status)} · {FRESHNESS_LABELS[item.freshness] ?? item.freshness} · zekerheid {formatNumber(item.confidence * 100)}% · {formatDate(item.observed_at)}
+              </small>
+            ))}
+            {!!selected.sources.length && (
+              <>
+                <strong>Bronnen</strong>
+                {selected.sources.map((source) => (
+                  <small key={source.id}>
+                    {source.source_type}: {source.source_name ?? source.source_id} · {lifecycleText(source.lifecycle)}
+                  </small>
+                ))}
+              </>
+            )}
+            {!!selected.evidence.length && (
+              <>
+                <strong>Bewijs voor relaties</strong>
+                {selected.evidence
+                  .filter((item) => item.active)
+                  .map((item) => (
+                    <small key={item.id}>
+                      {CONFIDENCE_LABELS[item.confidence] ?? item.confidence} · {item.explanation}
+                    </small>
+                  ))}
+              </>
+            )}
+          </details>
           {selected.service.maintenance_enabled && selected.maintenance_until && (
             <p className="muted compact">
               Onderhoud stopt automatisch om {formatDate(selected.maintenance_until)}.
@@ -2894,9 +2874,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
       onToggle={(event) => setFormOpen((event.target as HTMLDetailsElement).open)}
     >
       <summary className="panel-heading">
-        <span className="eyebrow">
-          {editingId ? "Service bewerken" : "Service toevoegen"}
-        </span>
+        <h3>{editingId ? "Service bewerken" : "Service toevoegen"}</h3>
       </summary>
       <form className="service-form" onSubmit={(event) => void submit(event)}>
         <label>
@@ -3254,47 +3232,53 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
     setPanel("services");
   };
   const renderOverview = () => (
+    <>
+    <PageHead
+      title={demo?.active ? "Northstar-incident in één oogopslag" : "Operationeel overzicht"}
+      summary={demo?.active
+        ? "Synthetische gegevens tonen hoe één onbeschikbare afhankelijkheid zich door een productietopologie verspreidt."
+        : "Gezondheid, bewakingsdekking en actieve incidenten van je infrastructuur."}
+    />
     <div className="overview-grid">
       <section className="panel-section overview-lead">
-        <span className="eyebrow">Service-inzicht</span>
-        <h2>
-          {demo?.active
-            ? "Northstar-incident in één oogopslag"
-            : "Operationeel overzicht"}
-        </h2>
-        <p className="muted">
-          {demo?.active
-            ? "Synthetische gegevens tonen hoe één onbeschikbare afhankelijkheid zich door een productietopologie verspreidt."
-            : "Een compact beeld van de echte infrastructuurtopologie, gezondheidsbewijs en actieve incidenten."}
-        </p>
+        <h3>Gezondheid van je services</h3>
+        {summary.total === 0 ? (
+          <div className="overview-empty">
+            <p className="muted">Er staan nog geen services in de inventaris. Voeg er een toe of laat detectie je omgeving lezen.</p>
+            <div className="button-row wrap">
+              <button className="primary" onClick={openNewService}>
+                <Plus size={16} aria-hidden="true" /> Service toevoegen
+              </button>
+              <button className="ghost" onClick={() => setPanel("discovery")}>Detectie openen</button>
+            </div>
+          </div>
+        ) : (
         <div className="summary-cards">
           <button onClick={() => openOverviewServices("all")}>
-            <Server className="summary-icon" size={17} aria-hidden="true" />
             <strong>{services.length}</strong>
             <span>zichtbare services</span>
           </button>
-          <button className="status-healthy" onClick={() => openOverviewServices("healthy")}>
-            <CircleCheck className="summary-icon" size={17} aria-hidden="true" />
+          <button className={counts.healthy ? "status-healthy" : "is-zero"} onClick={() => openOverviewServices("healthy")}>
             <strong>{counts.healthy ?? 0}</strong>
-            <span>gezond</span>
+            <span><StatusIcon status="healthy" size={15} /> gezond</span>
           </button>
-          <button className="status-degraded" onClick={() => openOverviewServices("degraded")}>
-            <Activity className="summary-icon" size={17} aria-hidden="true" />
+          <button className={counts.degraded ? "status-degraded" : "is-zero"} onClick={() => openOverviewServices("degraded")}>
             <strong>{counts.degraded ?? 0}</strong>
-            <span>verminderd</span>
+            <span><StatusIcon status="degraded" size={15} /> verminderd</span>
           </button>
-          <button className="status-down" onClick={() => openOverviewServices("down")}>
-            <Siren className="summary-icon" size={17} aria-hidden="true" />
+          <button className={counts.down ? "status-down" : "is-zero"} onClick={() => openOverviewServices("down")}>
             <strong>{counts.down ?? 0}</strong>
-            <span>uitgevallen</span>
+            <span><StatusIcon status="down" size={15} /> uitgevallen</span>
           </button>
         </div>
+        )}
+        {summary.total > 0 && <StatusDistribution summary={summary} className="overview-distribution" />}
         {(overview?.total_services ?? services.length) > services.length && (
           <p className="muted compact">{(overview?.total_services ?? services.length) - services.length} verborgen services zijn uitgesloten van dit operationele overzicht.</p>
         )}
-        {!!providerStatuses.length && (
+        {providerStatuses.some((provider) => provider.status !== "healthy") && (
           <div className="provider-statuses" aria-label="Bronnen van gezondheidsgegevens">
-            {providerStatuses.map((provider) => (
+            {providerStatuses.filter((provider) => provider.status !== "healthy").map((provider) => (
               <small key={provider.provider} className={`status-${provider.status}`}>
                 {providerText(provider.provider)}: {providerHealthText(provider.status)}
               </small>
@@ -3303,24 +3287,28 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
         )}
       </section>
       <section className="panel-section overview-incident">
-        <span className="eyebrow">Incidentbeeld</span>
         <h3>
           {incident?.active
             ? `${incident.candidates.length} waarschijnlijke ${incident.candidates.length === 1 ? "hoofdoorzaak" : "hoofdoorzaken"}`
-            : "Geen actief incident"}
+            : openIncidentText(summary)}
         </h3>
         {incident?.candidates.length ? (
           <div className="candidate-list overview-root-list">
             {incident.candidates.map((candidate) => (
-              <button key={candidate.service_id} className="candidate" onClick={() => {
+              <button key={candidate.service_id} className="candidate" title={candidate.reason} onClick={() => {
                 const record = incident.incidents.find((item) =>
                   item.root_service_id === candidate.service_id && item.status !== "resolved");
                 if (record) void openIncident(record);
                 else { setSelectedId(candidate.service_id); setPanel("topology"); }
               }}>
-                <strong>{candidate.service_name}</strong>
-                <small>Raakt {candidate.affected_service_ids.length} afhankelijke services</small>
-                <small>{candidate.reason}</small>
+                <strong><StatusIcon status={serviceById.get(candidate.service_id)?.effective_status ?? "down"} size={16} /> {candidate.service_name}</strong>
+                <small>Raakt {candidate.affected_service_ids.length} afhankelijke {candidate.affected_service_ids.length === 1 ? "service" : "services"}</small>
+                {candidate.affected_service_names.length > 0 && (
+                  <span className="affected-names">
+                    {candidate.affected_service_names.slice(0, 6).map((name) => <i key={name}>{name}</i>)}
+                    {candidate.affected_service_names.length > 6 && <i>+{candidate.affected_service_names.length - 6}</i>}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -3330,28 +3318,27 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           </p>
         )}
       </section>
+      {summary.total > 0 && (
       <section className="panel-section coverage-overview">
         <div className="panel-heading">
           <div>
-            <span className="eyebrow">Bewakingsdekking</span>
             <h3>
               {services.length
                 ? `${resolvedComponentCount}/${services.length} met actueel gezondheidsbewijs`
                 : "Nog geen services"}
             </h3>
           </div>
-          <button
-            className="ghost"
-            onClick={() => openOverviewServices("unresolved")}
-            disabled={unresolvedComponentCount === 0}
-          >
-            Onopgeloste services bekijken
-          </button>
+          {unresolvedComponentCount > 0 && (
+            <button className="ghost" onClick={() => openOverviewServices("unresolved")}>
+              Onopgeloste services bekijken
+            </button>
+          )}
         </div>
         {services.length > 0 && (
           <progress className="coverage-meter" value={resolvedComponentCount} max={services.length}
             aria-label="Services met actueel gezondheidsbewijs" />
         )}
+        {MONITORING_ORDER.filter((state) => (coverageCounts[state] ?? 0) > 0).length > 1 && (
         <div className="coverage-breakdown">
           {(
             [
@@ -3361,29 +3348,40 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               "observed",
               "unmonitored",
             ] as MonitoringState[]
-          ).map((state) => (
+          ).filter((state) => (coverageCounts[state] ?? 0) > 0).map((state) => (
             <div key={state}>
               <strong>{coverageCounts[state] ?? 0}</strong>
               <span>{monitoringLabel(state)}</span>
             </div>
           ))}
         </div>
-        <p className="muted compact">
-          {unresolvedComponentCount} services hebben nog een onopgeloste gezondheid. Runtimewaarneming bevestigt alleen dat iets draait, niet dat het gezond is. Actieve controles vragen een gecontroleerd endpoint.
-        </p>
+        )}
+        {unresolvedComponentCount === 0 && services.length > 0 && (
+          <p className="muted compact">Elke service heeft een actueel signaal over zijn gezondheid.</p>
+        )}
+        {unresolvedComponentCount > 0 && (
+          <p className="muted compact">
+            {unresolvedComponentCount} services hebben nog geen actueel gezondheidsbewijs. Runtimewaarneming bevestigt alleen dat iets draait, niet dat het gezond is.
+          </p>
+        )}
       </section>
+      )}
       <section className="panel-section discovery-overview">
-        <span className="eyebrow">Infrastructuurdetectie</span>
         <h3>
-          {discoverySuggestions.length
-            ? `${discoverySuggestions.length} open bevindingen over alle runs`
-            : "Detectie is bijgewerkt"}
+          {openSuggestionCount
+            ? `${openSuggestionCount} open detectiebevindingen`
+            : discoveryRun
+              ? "Detectie is bijgewerkt"
+              : "Nog geen detectierun"}
         </h3>
-        <p className="muted compact">
-          {discoveryRun
-            ? `Meest recente run ${formatDate(discoveryRun.completed_at ?? discoveryRun.started_at)}: ${discoveryRun.diff.new} nieuw, ${discoveryRun.diff.changed} gewijzigd en ${discoveryRun.diff.missing} ontbrekend in die run.`
-            : "Voer een detectie uit om Docker- en AppOps-waarnemingen met de canonieke topologie te vergelijken."}
-        </p>
+        {!discoveryRun && (
+          <p className="muted compact">Detectie leest je containers uit en stelt services en relaties voor.</p>
+        )}
+        {discoveryRun && (
+          <p className="muted compact">
+            Meest recente run {formatMoment(discoveryRun.completed_at ?? discoveryRun.started_at)}: {discoveryRun.diff.new} nieuw, {discoveryRun.diff.changed} gewijzigd, {discoveryRun.diff.missing} ontbrekend.
+          </p>
+        )}
         <div className="button-row wrap">
           <button onClick={() => setPanel("discovery")}>Detectie openen</button>
           {!demo?.active && (
@@ -3397,21 +3395,20 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           )}
         </div>
       </section>
+      <Operations events={events} services={services} records={incident?.incidents ?? []} open={revealService} />
       <section className="panel-section event-panel">
         <div className="panel-heading">
-          <span className="eyebrow">Recente gebeurtenissen</span>
-          <button className="text-button" onClick={() => setPanel("incidents")}>
+          <h3>Recente gebeurtenissen</h3>
+          <button className="text-button" onClick={() => setPanel("activity")}>
             Logboek openen
           </button>
         </div>
         <div className="event-list">
           {(overview?.recent_events ?? events.slice(0, 8)).map((item) => (
             <div className="event-row" key={item.id}>
-              <span className="event-dot" />
-              <div>
-                <strong>{item.message}</strong>
-                <small>{formatDate(item.created_at)}</small>
-              </div>
+              <span className={`event-dot tone-${eventMeta(item.event_type).tone}`} />
+              <strong>{item.message}</strong>
+              <time dateTime={item.created_at} title={formatDate(item.created_at)}>{formatMoment(item.created_at)}</time>
             </div>
           ))}
           {!(overview?.recent_events.length || events.length) && (
@@ -3420,70 +3417,94 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
         </div>
       </section>
     </div>
+    </>
   );
 
   const renderIncidents = () => (
+    <>
+    <PageHead
+      title="Incidenten"
+      summary={summary.activeIncidents
+        ? `${summary.activeIncidents} ${summary.activeIncidents === 1 ? "actief incident" : "actieve incidenten"}. Begin bij de hoofdoorzaak; de geraakte services volgen vanzelf.`
+        : "Geen actief incident. Eerdere incidenten blijven hier bewaard."}
+    />
     <div className="incident-workspace">
       <section className="panel-section incident-list-panel">
         <div className="panel-heading">
           <div>
-            <span className="eyebrow">Blijvend incidentlogboek</span>
             <h3>
-              {incident?.active
+              {summary.activeIncidents
                 ? "Actieve en eerdere incidenten"
                 : "Incidentgeschiedenis"}
             </h3>
           </div>
-          <span className="health-pill">
-            {incident?.incidents.length ?? 0} items
-          </span>
+          <span className="count-label">{itemCount(totalIncidents)}</span>
         </div>
+        {(incident?.incidents.length ?? 0) > 0 && (
         <div className="review-filters">
           <label>Incidenten zoeken<input value={incidentSearch} onChange={(event) => setIncidentSearch(event.target.value)} placeholder="Service of oorzaak" /></label>
           <label>Status<select value={incidentStatusFilter} onChange={(event) => setIncidentStatusFilter(event.target.value)}>
             <option value="active">Actief</option><option value="all">Alle</option><option value="open">Open</option><option value="acknowledged">Bevestigd</option><option value="resolved">Opgelost</option>
           </select></label>
         </div>
-        <p className="muted compact">Toont {visibleIncidents.length} van {incident?.incidents.length ?? 0} items.</p>
+        )}
+        {visibleIncidents.length < totalIncidents && (
+          <p className="muted compact">Toont {visibleIncidents.length} van {itemCount(totalIncidents)}.</p>
+        )}
         <div className="candidate-list">
           {visibleIncidents.map((item) => (
             <button
               className={`candidate incident-card ${item.status}`}
               key={item.id}
+              aria-current={incidentDetail?.incident.id === item.id || undefined}
               onClick={() => void openIncident(item)}
             >
               <div className="incident-card-top">
                 <span
-                  className={`health-pill status-${item.status === "resolved" ? "healthy" : item.status === "acknowledged" ? "degraded" : "down"}`}
+                  className={`health-pill status-${item.status === "resolved" ? (item.resolution === "no_evidence" || item.resolution === "not_monitored" ? "unknown" : "healthy") : item.status === "acknowledged" ? "degraded" : "down"}`}
                 >
-                  {item.status}
+                  {incidentStatusText(item.status, item.resolution)}
                 </span>
-                <span>{item.severity}</span>
+                <span className="severity">{criticalityText(item.severity)}</span>
               </div>
               <strong>{item.title}</strong>
-              <small>Hoofdoorzaak · {item.root_service_name}</small>
+              {!item.title.includes(item.root_service_name) && (
+                <small>Hoofdoorzaak · {item.root_service_name}</small>
+              )}
               <small>
-                {item.affected_service_ids.length} afhankelijke geraakt · gestart{" "}
-                {formatDate(item.started_at)}
+                {item.affected_service_ids.length} afhankelijke {item.affected_service_ids.length === 1 ? "service" : "services"} geraakt · {formatMoment(item.started_at)}
               </small>
             </button>
           ))}
           {!visibleIncidents.length && (
-            <div className="empty-inline">Geen incidenten voor deze filters.</div>
+            <div className="empty-inline">
+              {incident?.incidents.length
+                ? "Geen incidenten voor deze filters."
+                : "Nog geen incidenten geregistreerd. Een incident opent zodra een service uitvalt."}
+            </div>
           )}
         </div>
+        {(incidentStatusFilter === "all" || incidentStatusFilter === "resolved") && allIncidents.length < totalIncidents && (
+          <button className="ghost" disabled={olderBusy} onClick={() => void loadOlderIncidents()}>
+            {olderBusy ? "Laden…" : "Oudere incidenten laden"}
+          </button>
+        )}
       </section>
       <section className="panel-section incident-detail-panel">
         {incidentDetail ? (
           <>
-            <span className="eyebrow">Incidenttijdlijn</span>
-            <h3>{incidentDetail.incident.title}</h3>
-            <div className="button-row wrap">
+            <div className="incident-head">
+              <h3>{incidentDetail.incident.title}</h3>
               <span
-                className={`health-pill status-${incidentDetail.incident.status === "resolved" ? "healthy" : incidentDetail.incident.status === "acknowledged" ? "degraded" : "down"}`}
+                className={`health-pill status-${incidentDetail.incident.status === "resolved" ? (incidentDetail.incident.resolution === "no_evidence" || incidentDetail.incident.resolution === "not_monitored" ? "unknown" : "healthy") : incidentDetail.incident.status === "acknowledged" ? "degraded" : "down"}`}
               >
-                {incidentDetail.incident.status}
+                {incidentStatusText(incidentDetail.incident.status, incidentDetail.incident.resolution)}
               </span>
+            </div>
+            <p className="muted compact">
+              {incidentDetail.incident.root_cause_reason}
+            </p>
+            <div className="button-row wrap incident-actions">
               {incidentDetail.incident.status === "open" && (
                 <button className="primary" onClick={() => void acknowledge()}>
                   Incident bevestigen
@@ -3497,59 +3518,73 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               <button
                 className="ghost"
                 onClick={() => {
+                  resetServiceFilters("all");
+                  setSelectedId(incidentDetail.incident.root_service_id);
+                  setSelectedEdgeId(null);
+                  setTopologyLocation(topologyRoot());
+                  setInspectorOpen(true);
                   setPanel("topology");
+                  setTopologyMode("impact");
                   setBlastRadius(true);
                 }}
               >
                 Impact tonen
               </button>
             </div>
-            <p className="muted compact">
-              {incidentDetail.incident.root_cause_reason}
-            </p>
-            <div className="inline-form">
-              <label>
-                Notitie
-                <textarea
-                  rows={2}
-                  maxLength={2000}
-                  value={incidentNote}
-                  placeholder="Wat heb je gevonden of gewijzigd?"
-                  onChange={(event) => setIncidentNote(event.target.value)}
-                />
-              </label>
-              <button
-                className="ghost"
-                disabled={incidentBusy || !incidentNote.trim()}
-                onClick={() => void addNoteToIncident()}
-              >
-                Notitie toevoegen
-              </button>
-            </div>
+            <IncidentFacts record={incidentDetail.incident} events={events} services={serviceById} open={revealService} />
+            <details className="note-disclosure" open={Boolean(incidentNote)}>
+              <summary>Notitie toevoegen</summary>
+              <div className="inline-form">
+                <label>
+                  Notitie
+                  <textarea
+                    rows={3}
+                    maxLength={2000}
+                    value={incidentNote}
+                    placeholder="Wat heb je gevonden of gewijzigd?"
+                    onChange={(event) => setIncidentNote(event.target.value)}
+                  />
+                </label>
+                <button
+                  className="ghost"
+                  disabled={incidentBusy || !incidentNote.trim()}
+                  onClick={() => void addNoteToIncident()}
+                >
+                  Notitie opslaan
+                </button>
+              </div>
+            </details>
+            <h4>Tijdlijn</h4>
             <div className="timeline">
               {incidentDetail.timeline.map((item) => (
                 <div className="timeline-row" key={item.id}>
                   <span className="timeline-line" />
                   <div>
                     <strong>{item.message}</strong>
-                    <small>{formatDate(item.created_at)}</small>
+                    <small title={formatDate(item.created_at)}>{formatMoment(item.created_at)}</small>
                   </div>
                 </div>
               ))}
             </div>
           </>
         ) : (
-          <p className="muted compact">
-            Selecteer een incident om de hoofdoorzaak, bevestiging, tijdlijn en impact te bekijken.
+          <p className="empty-inline">
+            {incident?.incidents.length
+              ? "Selecteer een incident om de hoofdoorzaak, bevestiging, tijdlijn en impact te bekijken."
+              : "Hier verschijnen de tijdlijn, hoofdoorzaak en impact van een incident."}
           </p>
         )}
       </section>
     </div>
+    </>
   );
 
   // Latency and 24h columns only earn their space when some service has a
   // current network probe; otherwise every cell would read "—".
   const tableHasMetrics = tableServices.some((item) => hasCurrentNetworkProbe(item) || item.latest_probe);
+  // A column that is empty for every row is noise; it returns as soon as one service has runtime evidence.
+  const tableHasRuntime = tableServices.some((item) => item.service.runtime_state || item.service.runtime_health);
+  const secondaryFilterCount = [groupFilter, environmentFilter, criticalityFilter].filter((value) => value !== "all").length;
   const openNewService = () => {
     resetForm();
     setSelectedId(null);
@@ -3559,6 +3594,16 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
   const tableFilterCount = activeTopologyFilters.filter((filter) => filter.value !== "all").length
     + Number(groupFilter !== "all") + Number(showHidden);
   const renderServicesTable = () => (
+    <>
+    <PageHead
+      title="Services"
+      summary={`${tableServices.length === services.length ? "" : `${tableServices.length} van `}${services.length} ${services.length === 1 ? "service" : "services"}${summary.problems ? `, ${summary.problems} met een probleem` : summary.total && !summary.unresolved ? ", allemaal gezond" : ""}`}
+    >
+      <button className="primary" type="button" onClick={openNewService}>
+        <Plus size={16} aria-hidden="true" />
+        Service toevoegen
+      </button>
+    </PageHead>
     <div className="services-workspace">
       <section className="panel-section table-panel">
         <div className={`table-toolbar${tableFiltersOpen ? " filters-expanded" : ""}`}>
@@ -3569,23 +3614,6 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               onChange={(event) => setSearch(event.target.value)}
               placeholder="Naam, tag of beschrijving"
             />
-          </label>
-          <button className="ghost table-filter-toggle" type="button" aria-expanded={tableFiltersOpen}
-            onClick={() => setTableFiltersOpen(!tableFiltersOpen)}>
-            <SlidersHorizontal size={15} aria-hidden="true" /> Filters
-            {tableFilterCount > 0 && ` (${tableFilterCount})`}
-          </button>
-          <label className="checkbox-field">
-            <input
-              type="checkbox"
-              checked={showHidden}
-              onChange={(event) => {
-                setShowHidden(event.target.checked);
-                if (!event.target.checked && selectedId && !serviceById.has(selectedId)) setSelectedId(null);
-                setBulkSelection([]);
-              }}
-            />
-            Verborgen en genegeerde tonen
           </label>
           <label>
             Status
@@ -3639,7 +3667,12 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               ))}
             </select>
           </label>
-          <label>
+          <button className="ghost table-filter-toggle" type="button" aria-expanded={tableFiltersOpen}
+            onClick={() => setTableFiltersOpen(!tableFiltersOpen)}>
+            <SlidersHorizontal size={15} aria-hidden="true" /> Meer filters
+            {secondaryFilterCount > 0 && ` (${secondaryFilterCount})`}
+          </button>
+          <label className="secondary-filter">
             Groep
             <select
               value={groupFilter}
@@ -3651,7 +3684,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               ))}
             </select>
           </label>
-          <label>
+          <label className="secondary-filter">
             Omgeving
             <select
               value={environmentFilter}
@@ -3663,7 +3696,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               ))}
             </select>
           </label>
-          <label>
+          <label className="secondary-filter">
             Kritiek
             <select
               value={criticalityFilter}
@@ -3673,7 +3706,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               {(["low", "medium", "high", "critical"] as Criticality[]).map(
                 (item) => (
                   <option key={item} value={item}>
-                    {item}
+                    {criticalityText(item)}
                   </option>
                 ),
               )}
@@ -3684,13 +3717,6 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               Filters wissen
             </button>
           )}
-          <button className="primary toolbar-end"
-            type="button"
-            onClick={openNewService}
-          >
-            <Plus size={16} aria-hidden="true" />
-            Service toevoegen
-          </button>
         </div>
         {selectedTableServices.length > 0 && (
           <div className="bulk-bar" role="region" aria-label="Bulkacties">
@@ -3763,7 +3789,34 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             </button>
           </div>
         )}
-        <div className={`service-table${tableHasMetrics ? "" : " no-metrics"}`}>
+        <div className="inventory-tools">
+          <select aria-label="Sortering" value={sort} onChange={e=>setSort(e.target.value)}>
+            <option value="name">Naam A–Z</option><option value="health">Problemen eerst</option>
+            <option value="latency">Hoogste latentie</option><option value="availability">Laagste beschikbaarheid</option>
+          </select>
+          <button aria-pressed={statusFilter === "problems"} onClick={()=>setStatusFilter(statusFilter === "problems" ? "all" : "problems")}>Problemen</button>
+          <button onClick={()=>{const hash = serializeUrlState({...urlState, serviceId:null, edgeId:null, incidentId:null}); saveViews([hash,...saved.filter(x=>x!==hash)].slice(0,8));}}>Filters bewaren</button>
+          {!!saved.length && <>
+            <select aria-label="Bewaarde filters" value="" onChange={e=>{ if(e.target.value.startsWith("#/services")) window.location.hash=e.target.value; }}>
+              <option value="">Bewaarde filters</option>
+              {saved.map(hash=><option key={hash} value={hash}>{hash.split("?")[1] || "Alle services"}</option>)}
+            </select>
+            <button onClick={()=>saveViews([])}>Bewaarde filters wissen</button>
+          </>}
+          <label className="checkbox-field">
+            <input
+              type="checkbox"
+              checked={showHidden}
+              onChange={(event) => {
+                setShowHidden(event.target.checked);
+                if (!event.target.checked && selectedId && !serviceById.has(selectedId)) setSelectedId(null);
+                setBulkSelection([]);
+              }}
+            />
+            Verborgen en genegeerde tonen
+          </label>
+        </div>
+        <div className={`service-table${tableHasMetrics ? "" : " no-metrics"}${tableHasRuntime ? "" : " no-runtime"}`}>
           <div className="service-row-wrap">
           <input
             type="checkbox"
@@ -3782,7 +3835,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             <span>Bewaking</span>
             <span>Gezondheid</span>
             <span>Latentie</span>
-            <span>24h</span>
+            <span title="Beschikbaarheid over 24 uur">24 uur</span>
           </div>
           </div>
           {tableServices.map((item) => (
@@ -3801,9 +3854,8 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             >
               <span>
                 <strong>{item.service.name}</strong>
-                <small>
-                  {item.service.group ?? "Zonder groep"} ·{" "}
-                  {item.service.environment ?? "—"} · {criticalityText(item.service.criticality)}
+                <small className={`crit-${item.service.criticality}`} title={`${item.service.group ?? "Zonder groep"} · ${item.service.environment ?? "geen omgeving"}`}>
+                  {criticalityText(item.service.criticality)}
                   {item.service.visibility !== "visible" ? ` · ${item.service.visibility}` : ""}
                   {item.service.lifecycle !== "active" ? ` · ${item.service.lifecycle}` : ""}
                 </small>
@@ -3819,10 +3871,12 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
                   ? ` · ${runtimeText(item.service.runtime_health)}`
                   : ""}
               </span>
-              <span className="monitoring-cell">
+              <span
+                className="monitoring-cell"
+                title={PROBE_SOURCE_LABELS[item.service.probe_source] ?? item.service.probe_source}
+              >
                 <span className="mobile-cell-label">Bewaking</span>
                 {monitoringLabel(item.service.monitoring_state)}
-                <small>{PROBE_SOURCE_LABELS[item.service.probe_source] ?? item.service.probe_source}</small>
               </span>
               <span className={`status-${effectiveStatus(item)}`}>
                 <span className="mobile-cell-label">Gezondheid</span>
@@ -3856,7 +3910,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           ) : (
             !tableServices.length && (
               <div className="empty-inline">
-                Geen services voor de huidige filters.
+                {services.length || showHidden ? "Geen services voor de huidige filters." : "Nog geen services. Voeg je eerste service toe of importeer een configuratie."}
               </div>
             )
           )}
@@ -3865,7 +3919,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
       {(selected || formOpen) && (
         <aside ref={serviceDrawerRef} className="service-drawer" aria-label="Servicedetails" tabIndex={-1}>
           <div className="drawer-header">
-            <span className="eyebrow">Servicedetails</span>
+            <strong>Servicedetails</strong>
             <button
               className="ghost"
               onClick={() => {
@@ -3881,27 +3935,28 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
         </aside>
       )}
     </div>
+    </>
   );
 
   const renderDiscovery = () => {
     const diff = discoveryRun?.diff;
     const currentRun = discoveryStatus?.current;
     return (
+      <>
+      <PageHead
+        title="Detectie"
+        summary="Detectie leest containergegevens uit Docker en vult ze aan met AppOps als dit is ingesteld. Jij kiest welke services en relaties je overneemt."
+      />
       <div className="discovery-workspace">
         <section className="panel-section discovery-panel">
-          <span className="eyebrow">Productie-infrastructuur</span>
-          <h2>Ontdek de echte omgeving</h2>
-          <p className="muted compact">
-            Detectie leest containergegevens uit Docker en vult ze aan met AppOps als dit is ingesteld.
-            Bekijk de gevonden services en relaties en kies welke je wilt overnemen.
-          </p>
+          <h3>Omgeving uitlezen</h3>
           <div className="field-row">
             <label>
               Docker-host
               <input
                 value={dockerHost}
                 onChange={(event) => setDockerHost(event.target.value)}
-                placeholder="unix:///var/run/docker.sock"
+                placeholder="Ingestelde Docker-bron"
               />
             </label>
             <label>
@@ -3944,7 +3999,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             <div className="discovery-summary">
               <div>
                 <strong>{{ idle: "Gereed", discovering: "Zoeken", reconciling: "Verwerken", completed: "Voltooid", failed: "Mislukt" }[discoveryRun.status]}</strong>
-                <span>laatste run</span>
+                <span title={formatDate(discoveryRun.completed_at ?? discoveryRun.started_at)}>laatste run · {formatMoment(discoveryRun.completed_at ?? discoveryRun.started_at)}</span>
               </div>
               <div>
                 <strong>{diff?.new ?? 0}</strong>
@@ -4035,7 +4090,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               Import nakijken
             </button>
             <span className="muted compact">
-              {discoverySuggestions.length} open voorstellen ·{" "}
+              {openSuggestionCount} open voorstellen ·{" "}
               {discoveryItems.length} waarnemingen
             </span>
           </div>
@@ -4053,12 +4108,9 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
         <section className="panel-section suggestion-panel">
           <div className="panel-heading">
             <div>
-              <span className="eyebrow">Bewijs nakijken</span>
               <h3>Open detectievoorstellen</h3>
             </div>
-            <span className="health-pill">
-              {discoverySuggestions.length} open
-            </span>
+            <span className="count-label">{openSuggestionCount} open</span>
           </div>
           <p className="muted compact">
             Aanvaard een bevinding pas nadat je het bewijs hebt nagekeken. Afgewezen bevindingen worden bewaard en komen niet bij elke scan terug.
@@ -4068,7 +4120,9 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             <label>Zekerheid<select value={suggestionConfidence} onChange={(event) => { setSuggestionConfidence(event.target.value); setSuggestionLimit(30); }}><option value="actionable">Hoog + bevestigd</option><option value="all">Alle</option><option value="confirmed">Bevestigd</option><option value="high">Hoog</option><option value="medium">Gemiddeld</option><option value="low">Laag</option></select></label>
             <label>Type<select value={suggestionType} onChange={(event) => { setSuggestionType(event.target.value); setSuggestionLimit(30); }}><option value="all">Alle</option><option value="service">Service</option><option value="relation">Relatie</option></select></label>
           </div>
-          <p className="muted compact">Toont {Math.min(suggestionLimit, visibleSuggestions.length)} van {visibleSuggestions.length} overeenkomende bevindingen ({discoverySuggestions.length} open).</p>
+          {visibleSuggestions.length > 0 && (
+            <p className="muted compact">Toont {Math.min(suggestionLimit, visibleSuggestions.length)} van {visibleSuggestions.length} overeenkomende bevindingen ({openSuggestionCount} open{openSuggestionCount > discoverySuggestions.length ? `, waarvan de nieuwste ${discoverySuggestions.length} geladen` : ""}).</p>
+          )}
           <div className="suggestion-list">
             {visibleSuggestions.slice(0, suggestionLimit).map((suggestion) => {
               const source = services.find(
@@ -4081,8 +4135,8 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
                 <article className="suggestion-card" key={suggestion.id}>
                   <div className="suggestion-card-heading">
                     <div>
-                      <span className="eyebrow">
-                        {suggestion.suggestion_type}
+                      <span className="inspector-kind">
+                        {suggestion.suggestion_type === "relation" ? "Relatie" : "Service"}
                       </span>
                       <strong>
                         {source?.name ??
@@ -4101,7 +4155,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
                     <span
                       className={`health-pill status-${suggestion.confidence === "low" ? "unknown" : suggestion.confidence === "medium" ? "degraded" : "healthy"}`}
                     >
-                      {suggestion.confidence}
+                      {CONFIDENCE_LABELS[suggestion.confidence] ?? suggestion.confidence}
                     </span>
                   </div>
                   {suggestion.suggestion_type === "service" && (
@@ -4160,7 +4214,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             })}
             {!visibleSuggestions.length && (
               <div className="empty-inline">
-                Geen bevindingen voor deze filters.
+                {discoverySuggestions.length ? "Geen bevindingen voor deze filters." : "Nog geen open detectievoorstellen."}
               </div>
             )}
           </div>
@@ -4169,12 +4223,9 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
         <section className="panel-section discovery-observations">
           <div className="panel-heading">
             <div>
-              <span className="eyebrow">Waargenomen infrastructuur</span>
               <h3>Laatste bronwaarnemingen</h3>
             </div>
-            <span className="health-pill">
-              {dockerCandidates.length} Docker-kandidaten
-            </span>
+            <span className="count-label">{dockerCandidates.length} Docker-kandidaten</span>
           </div>
           <div className="observation-list">
             {discoveryItems.slice(0, 24).map((item) => (
@@ -4237,132 +4288,127 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           </details>
         </section>
       </div>
+      </>
     );
   };
 
-  const renderChanges = () => {
-    const snapshotIndex = topologySnapshots.findIndex((item) => item.id === selectedSnapshotId);
-    const selectedSnapshot = topologySnapshots[snapshotIndex] ?? topologySnapshots[0];
-    const previousSnapshot = topologySnapshots[snapshotIndex + 1];
-    const changes = topologyDiff
-      ? [...topologyDiff.added, ...topologyDiff.changed, ...topologyDiff.removed]
-      : [];
-    const inspectChange = (entityId: string, after: Record<string, unknown> | null) => {
-      const serviceId =
-        services.some((item) => item.service.id === entityId)
+  const renderChanges = () => (
+    <ChangesPanel
+      demoActive={Boolean(demo?.active)}
+      snapshots={topologySnapshots}
+      selectedSnapshotId={selectedSnapshotId}
+      onSelectSnapshot={(snapshotId) => {
+        setSelectedSnapshotId(snapshotId);
+        setTopologyDiff(null);
+        setChangeLimit(30);
+      }}
+      diff={topologyDiff}
+      limit={changeLimit}
+      setLimit={setChangeLimit}
+      checkedAt={snapshotCheckedAt}
+      onInspect={(entityId, after) => {
+        const serviceId = services.some((item) => item.service.id === entityId)
           ? entityId
           : typeof after?.source_service_id === "string"
             ? after.source_service_id
             : null;
-      if (!serviceId) return;
-      setSelectedId(serviceId);
-      setPanel("topology");
-      setInspectorOpen(true);
-    };
-    return (
-      <section className="panel-section change-intelligence">
-        <span className="eyebrow">Wijzigingsinzicht</span>
-        <h3>Topologiebewijs door de tijd</h3>
-        <p className="muted compact">
-          Vergelijk twee snapshots om te zien welke services, eigenschappen en afhankelijkheden zijn gewijzigd.
-        </p>
-        {selectedSnapshot && (
-          <label className="snapshot-picker">Snapshot vergelijken
-            <select value={selectedSnapshot.id} onChange={(event) => { setSelectedSnapshotId(event.target.value); setTopologyDiff(null); setChangeLimit(30); }}>
-              {topologySnapshots.map((item) => <option key={item.id} value={item.id}>{formatDate(item.created_at)} · {item.service_count} services</option>)}
-            </select>
-          </label>
-        )}
-        {selectedSnapshot && snapshotCheckedAt - new Date(selectedSnapshot.created_at).getTime() > 24 * 60 * 60 * 1000 && (
-          <p className="notice-inline">Deze snapshot is meer dan 24 uur oud. Na verwerking van een detectierun verschijnt een nieuwe snapshot. In Overzicht en Services zie je de actuele gezondheid. <button className="text-button" onClick={() => setPanel("discovery")}>Detectie openen</button></p>
-        )}
-        {selectedSnapshot ? (
-          <dl className="detail-grid">
-            <div><dt>Geselecteerde topologiesnapshot</dt><dd>{formatDate(selectedSnapshot.created_at)}</dd></div>
-            <div><dt>Vergeleken met</dt><dd>{formatDate(previousSnapshot?.created_at)}</dd></div>
-            <div><dt>Services / relaties</dt><dd>{selectedSnapshot.service_count} / {selectedSnapshot.relationship_count}</dd></div>
-            <div><dt>Toegevoegd</dt><dd>{topologyDiff?.summary.added ?? 0}</dd></div>
-            <div><dt>Gewijzigd</dt><dd>{topologyDiff?.summary.changed ?? 0}</dd></div>
-            <div><dt>Verwijderd</dt><dd>{topologyDiff?.summary.removed ?? 0}</dd></div>
-          </dl>
-        ) : <p className="muted compact">Na de volgende verwerking wordt een topologiesnapshot gemaakt.</p>}
-        {changes.length ? (
-          <>
-            <p className="muted compact">Toont {Math.min(changeLimit, changes.length)} van {changes.length} wijzigingen. Klap een item open om de gewijzigde velden te bekijken.</p>
-            <div className="change-list">
-              {changes.slice(0, changeLimit).map((change) => {
-                const fields = changedFields(change.before, change.after);
-                return <details key={`${change.change_type}-${change.entity_type}-${change.entity_id}`} className="change-card">
-                  <summary><strong>{change.name}</strong><small>{change.change_type} {change.entity_type} · {fields.length ? `${fields.length} ${fields.length === 1 ? "veld" : "velden"} gewijzigd` : "item toegevoegd of verwijderd"}</small></summary>
-                  {fields.length > 0 && <div className="change-fields">{fields.map((item) => <div key={item.field}><strong>{item.field.replaceAll("_", " ")}</strong><small>{item.before} → {item.after}</small></div>)}</div>}
-                  {change.after && <button className="ghost" onClick={() => inspectChange(change.entity_id, change.after)}>Bekijken in topologie</button>}
-                </details>;
-              })}
-            </div>
-            {changes.length > changeLimit && <button className="ghost show-more" onClick={() => setChangeLimit((current) => current + 30)}>30 wijzigingen meer tonen</button>}
-          </>
-        ) : (
-          <p className="muted compact">Er is geen topologieverschil geregistreerd tussen de twee laatste snapshots.</p>
-        )}
-      </section>
-    );
-  };
-
-  const renderConfig = () => (
-    <section className="panel-section config-panel">
-      <span className="eyebrow">Configuratie v2</span>
-      <h3>Importeren / exporteren</h3>
-      <p className="muted compact">
-        Een import controleert eerst de volledige grafiek in één keer voor hij iets opslaat. Bestaande v1-documenten blijven importeerbaar.
-      </p>
-      <div className="field-row">
-        <label>
-          Formaat
-          <select
-            value={configFormat}
-            onChange={(event) =>
-              setConfigFormat(event.target.value as "yaml" | "json")
-            }
-          >
-            <option value="yaml">YAML</option>
-            <option value="json">JSON</option>
-          </select>
-        </label>
-        <label>
-          Modus
-          <select
-            value={configMode}
-            onChange={(event) =>
-              setConfigMode(event.target.value as "merge" | "replace")
-            }
-          >
-            <option value="merge">Samenvoegen</option>
-            <option value="replace">Vervangen</option>
-          </select>
-        </label>
-      </div>
-      <label className="config-label">
-        Configuratie
-        <textarea
-          value={configText}
-          onChange={(event) => setConfigText(event.target.value)}
-          spellCheck={false}
-        />
-      </label>
-      <div className="button-row wrap">
-        <button className="primary" onClick={() => void importConfig()}>Configuratie toepassen</button>
-        <button className="ghost" onClick={() => void exportConfig("yaml")}>
-          YAML
-        </button>
-        <button className="ghost" onClick={() => void exportConfig("json")}>
-          JSON
-        </button>
-      </div>
-    </section>
+        if (!serviceId) return;
+        setSelectedId(serviceId);
+        setPanel("topology");
+        setInspectorOpen(true);
+      }}
+      onOpenDiscovery={() => setPanel("discovery")}
+    />
   );
 
+  const renderConfig = () => (
+    <ConfigPanel
+      demoActive={Boolean(demo?.active)}
+      format={configFormat}
+      onFormatChange={setConfigFormat}
+      mode={configMode}
+      onModeChange={setConfigMode}
+      key={String(Boolean(demo?.active))}
+      importing={configBusy}
+      text={configText}
+      onTextChange={setConfigText}
+      onImport={() => void importConfig()}
+      onExport={(format) => void exportConfig(format)}
+      onLoadCurrent={() => void loadCurrentConfig()}
+    />
+  );
+
+  const navPanels: Panel[] = [
+    "topology",
+    "overview",
+    "incidents",
+    "services",
+    "discovery",
+    "changes",
+    "activity",
+    "config",
+    "settings",
+  ];
+  const [follow, setFollow] = useState(false);
+  const lastRoot = useRef<string | null>(null);
+  useEffect(() => {
+    const id = incident?.candidates[0]?.service_id ?? null;
+    if (presentation && follow && id && id !== lastRoot.current && panel === "topology" && !editMode) {
+      // Only move the map in an explicitly opted-in display session.
+      const frame = requestAnimationFrame(() => { lastRoot.current = id; revealService(id); });
+      return () => cancelAnimationFrame(frame);
+    }
+    lastRoot.current = id;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incident, presentation, follow, panel, editMode]);
+  useEffect(() => {
+    if (!presentation) return;
+    const shell = document.querySelector(".shell");
+    let timer: number;
+    const wake = () => {
+      window.clearTimeout(timer);
+      shell?.classList.remove("idle");
+      timer = window.setTimeout(() => shell?.classList.add("idle"), 12000);
+    };
+    wake();
+    window.addEventListener("pointermove", wake);
+    window.addEventListener("keydown", wake);
+    return () => {
+      window.clearTimeout(timer);
+      shell?.classList.remove("idle");
+      window.removeEventListener("pointermove", wake);
+      window.removeEventListener("keydown", wake);
+    };
+  }, [presentation]);
+  const closeDetails = () => {
+    const drawer = sidePanelRef.current;
+    if (!motion || !drawer) return setInspectorOpen(false);
+    drawer.classList.add("leaving");
+    window.setTimeout(() => { if (drawer === sidePanelRef.current) setInspectorOpen(false); }, 160);
+  };
+  const offline = Boolean(lastUpdatedAt) && (realtimeStatus === "offline" || unavailable.includes("Services"));
+  const issues = unavailable.filter(part => {
+    if (part === "Activiteit") return ["activity","overview","incidents"].includes(panel);
+    if (part === "Overzicht") return panel === "overview";
+    if (part === "Verschillen" || part === "Momentopnamen") return panel === "changes";
+    if (part === "Inventarisdetectie") return panel === "discovery";
+    if (part === "Detectie" || part === "Voorstellen") return panel === "discovery" || panel === "overview";
+    if (part === "Bronnen" || part === "Relaties") return panel === "discovery" || panel === "topology";
+    return true;
+  });
   return (
-    <div className={`shell ${demo?.active ? "demo-mode" : ""}`}>
+    <div
+      className={[
+        "shell",
+        `tone-${offline ? "offline" : summary.tone}`,
+        demo?.active ? "demo-mode" : "",
+        motion ? "motion-on" : "motion-off",
+        presentation ? "presentation" : "",
+      ].filter(Boolean).join(" ")}
+    >
+      {(configBusy || busyId || busyAll || incidentBusy || discoveryBusy || backupBusy || demoBusy || bulkBusy || alertBusy) &&
+        <span className="task-progress" role="status">Bezig…</span>}
+      <div className="ambient" aria-hidden="true" />
       <a className="skip-link" href="#main-content" onClick={(event) => { event.preventDefault(); mainRef.current?.focus(); }}>
         Naar inhoud springen
       </a>
@@ -4372,58 +4418,15 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             <img src="/brand/servicemap-mark.svg" alt="" />
             <h1>ServiceMap</h1>
           </div>
-          <nav className={`panel-tabs ${navMoreOpen ? "nav-more-open" : ""}`} aria-label="ServiceMap-werkruimtes">
-            {(
-              [
-                "overview",
-                "topology",
-                "incidents",
-                "services",
-                "discovery",
-                "changes",
-                "activity",
-                "config",
-                "settings",
-              ] as Panel[]
-            ).map((item) => (
-              <button
-                key={item}
-                className={`${panel === item ? "active" : ""} ${PRIMARY_PANELS.includes(item) ? "" : "nav-secondary"}`}
-                aria-current={panel === item ? "page" : undefined}
-                onClick={() => { setPanel(item); setNotice(null); setReconcileConfirm(false); setNavMoreOpen(false); }}
-              >
-                {(() => {
-                  const TabIcon = PANEL_ICONS[item];
-                  return <TabIcon size={16} aria-hidden="true" />;
-                })()}
-                {item === "incidents" ? (
-                  <>
-                    Incidenten
-                    {incident?.active && (
-                      <>
-                        <span aria-hidden="true"> •</span>
-                        <span className="sr-only"> (actief incident)</span>
-                      </>
-                    )}
-                  </>
-                ) : (
-                  PANEL_LABELS[item]
-                )}
-              </button>
-            ))}
-            <button
-              className={`nav-more ${PRIMARY_PANELS.includes(panel) ? "" : "active"}`}
-              aria-expanded={navMoreOpen}
-              onClick={() => setNavMoreOpen(!navMoreOpen)}
-            >
-              <Menu size={16} aria-hidden="true" />
-              Meer
-            </button>
-          </nav>
+          <div className="system-verdict">
+            <span className="tone-dot" aria-hidden="true" />
+            <strong>{!lastUpdatedAt && !loading ? "Geen verbinding" : offline ? "Laatste bekende status" : systemVerdict(summary)}</strong>
+          </div>
+          {lastUpdatedAt && summary.total > 0 && <StatusDistribution summary={summary} className="header-distribution" />}
           <div className="topbar-status">
-            {lastUpdatedAt && (
+            {lastUpdatedAt && realtimeStatus !== "live" && (
               <span
-                className={`freshness ${realtimeStatus === "live" ? "" : "is-stale"}`}
+                className="freshness is-stale"
                 title={`Laatst volledig bijgewerkt: ${formatDateTime(lastUpdatedAt)}`}
               >
                 bijgewerkt {formatTime(lastUpdatedAt)}
@@ -4431,40 +4434,26 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             )}
             <span
               className={`live-status live-status-${realtimeStatus}`}
+              title={lastUpdatedAt ? `Laatst volledig bijgewerkt: ${formatDateTime(lastUpdatedAt)}` : undefined}
               role="status"
               aria-live="polite"
             >
-              {realtimeStatus === "live"
-                ? "● Live"
+              <span className="live-dot" aria-hidden="true" />
+              {!lastUpdatedAt && !loading || unavailable.includes("Services") ? "Gegevens niet beschikbaar" :
+                realtimeStatus === "live"
+                ? "Live"
                 : realtimeStatus === "connecting"
                   ? "Verbinden…"
-                  : "Updates gepauzeerd — opnieuw verbinden"}
+                  : "Updates gepauzeerd"}
             </span>
-            <div className="kpi-chips" role="group" aria-label="Gezondheidsoverzicht">
-              {(["healthy", "degraded", "down", "unknown"] as HealthStatus[]).map((item) => (
-                <span key={item} className={`kpi-chip status-${item}`} title={lastUpdatedAt ? `${counts[item] ?? 0} ${statusText(item)}` : statusText(item)}>
-                  <StatusIcon status={item} />
-                  <strong>{lastUpdatedAt ? counts[item] ?? 0 : "—"}</strong>
-                  <span className="sr-only"> {statusText(item)}</span>
-                </span>
-              ))}
-            </div>
           </div>
           <div className="toolbar">
-            <button
-              className="primary"
-              onClick={() => void probeAll()}
-              disabled={busyAll || Boolean(demo?.active)}
-            >
-              <Zap size={16} aria-hidden="true" />
-              <span className="toolbar-label">
-                {demo?.active
-                  ? "Synthetische controles"
-                  : busyAll
-                    ? "Alles controleren…"
-                    : "Alles controleren"}
-              </span>
-            </button>
+            {!demo?.active && lastUpdatedAt && summary.total > 0 && (
+              <button className="primary" onClick={() => void probeAll()} disabled={busyAll}>
+                <Zap size={16} aria-hidden="true" />
+                <span className="toolbar-label">{busyAll ? "Alles controleren…" : "Alles controleren"}</span>
+              </button>
+            )}
             <ActionsMenu label="Meer acties" footer={<small>ServiceMap v1.6.6</small>}>
               {(close) => (
                 <>
@@ -4490,6 +4479,18 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
                       {demo.active ? "Demo opnieuw starten" : "Demo verkennen"}
                     </button>
                   )}
+                  <label className="menu-toggle motion-preference"><Waves size={16} aria-hidden="true" /> Animaties
+                    <select aria-label="Animaties" value={motionMode} onChange={event => setMotionMode(event.currentTarget.value as typeof motionMode)}>
+                      <option value="system">Systeem ({motion ? "aan" : "uit"})</option>
+                      <option value="on">Aan</option><option value="off">Uit</option>
+                    </select>
+                  </label>
+                  <label className="menu-toggle"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} />Nieuwe incidenten volgen in presentatie</label>
+                  <button className="ghost menu-toggle" aria-pressed={presentation} onClick={togglePresentation}>
+                    <Contrast size={16} aria-hidden="true" />
+                    Presentatiemodus
+                    <span className="menu-state">{presentation ? "aan" : "uit"}</span>
+                  </button>
                   <button className="ghost" onClick={() => { close(); void exportConfig("yaml"); }}>
                     <Download size={16} aria-hidden="true" />
                     YAML exporteren
@@ -4553,97 +4554,127 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
           </form>
         )}
       </header>
-      {lastUpdatedAt && (incident?.active || realtimeStatus === "offline") && (
-        <section
-          className={`status-line ${incident?.active ? "status-line-incident" : "status-line-offline"}`}
-          aria-label="Huidig operationeel beeld"
-        >
-          <strong>
-            {incident?.active ? "Actief afhankelijkheidsincident" : "Laatst bekende toestand"}
-          </strong>
-          <span>
-            {services.length} services · {resolvedComponentCount} met actueel componentbewijs ·{" "}
-            {unresolvedComponentCount} onopgelost
-          </span>
-          {incident?.active && panel !== "incidents" && (
-            <button className="text-button" onClick={() => setPanel("incidents")}>
-              Incidenten bekijken
+      <nav className={`rail panel-tabs ${navMoreOpen ? "nav-more-open" : ""}`} aria-label="ServiceMap-werkruimtes">
+        {navPanels.map((item, index) => {
+          const TabIcon = PANEL_ICONS[item];
+          return (
+            <button
+              key={item}
+              className={`${panel === item ? "active" : ""} ${PRIMARY_PANELS.includes(item) ? "" : "nav-secondary"} ${index === 4 ? "rail-group-start" : ""}`}
+              aria-current={panel === item ? "page" : undefined}
+              title={PANEL_LABELS[item]}
+              onClick={() => { setPanel(item); setNotice(null); setReconcileConfirm(false); setNavMoreOpen(false); }}
+            >
+              <TabIcon size={16} aria-hidden="true" />
+              <span className="rail-label">{PANEL_LABELS[item]}</span>
+              {item === "incidents" && summary.activeIncidents > 0 && (
+                <span className="rail-badge">
+                  <span aria-hidden="true">{summary.activeIncidents}</span>
+                  <span className="sr-only"> (actief incident)</span>
+                </span>
+              )}
             </button>
-          )}
-        </section>
+          );
+        })}
+        <button
+          className={`nav-more ${PRIMARY_PANELS.includes(panel) ? "" : "active"}`}
+          aria-expanded={navMoreOpen}
+          onClick={() => setNavMoreOpen(!navMoreOpen)}
+        >
+          <Menu size={16} aria-hidden="true" />
+          <span className="rail-label">Meer</span>
+        </button>
+      </nav>
+      <div className="stage">
+      <div className="system-strip" aria-label="Systeemstrook" role="region">
+        {!lastUpdatedAt ? (
+          <span className={`strip-segment ${loading ? "strip-quiet" : "strip-offline"}`}>
+            {loading ? <span className="strip-text">Toestand laden…</span> : <strong>Inventaris niet beschikbaar</strong>}
+          </span>
+        ) : (
+          <>
+            {offline && (
+              <span className="strip-segment strip-offline">
+                <strong>Laatst bekende toestand</strong>
+                <span className="strip-text">Cijfers kunnen verouderd zijn</span>
+              </span>
+            )}
+            {incident?.active ? (
+              <span className="strip-segment strip-incident">
+                <strong>Actief incident</strong>
+                {panel !== "incidents" ? (
+                  <button
+                    className="text-button strip-link"
+                    title="Incident openen"
+                    onClick={() => setPanel("incidents")}
+                  >
+                    {summary.rootCauses.map((root) => root.name).join(", ") || `${summary.byStatus.down} uitgevallen`}
+                  </button>
+                ) : (
+                  <span className="strip-text">
+                    {summary.rootCauses.map((root) => root.name).join(", ") || `${summary.byStatus.down} uitgevallen`}
+                  </span>
+                )}
+              </span>
+            ) : !offline && (
+              <span className="strip-segment strip-quiet">
+                <span className="strip-text">
+                  {summary.total ? openIncidentText(summary) : "Nog geen services in de inventaris"}
+                </span>
+              </span>
+            )}
+          </>
+        )}
+        {demo?.active && (
+          <section
+            className="strip-segment strip-demo"
+            role="status"
+            aria-label="Demoscenario verkennen"
+            aria-live="polite"
+            aria-busy={demoBusy}
+          >
+            <span className="strip-tag">Demoscenario</span>
+            <span className="strip-actions">
+              <button
+                className={`compact-button ${walkthroughOpen ? "" : "ghost"}`}
+                aria-expanded={walkthroughOpen}
+                onClick={() => setWalkthroughOpen(!walkthroughOpen)}
+              >
+                Rondleiding {demoStep + 1}/4
+              </button>
+              <button className="ghost compact-button" onClick={() => void exitDemo()} disabled={demoBusy}>
+                Demo afsluiten
+              </button>
+            </span>
+          </section>
+        )}
+      </div>
+      {demo?.active && walkthroughOpen && (
+        <div className="strip-drawer">
+          <DemoWalkthrough
+            step={demoStep}
+            affectedCount={demo.affected_count}
+            busy={demoBusy}
+            onStepChange={setDemoWalkthroughStep}
+            onClose={() => setWalkthroughOpen(false)}
+          />
+        </div>
       )}
-      {error && (
+      {lastUpdatedAt && issues.length > 0 && (
+        <div className="partial-warning" role="alert">
+          Tijdelijk niet bijgewerkt — {issues.join(", ")}. Laatste inventaris om {formatTime(lastUpdatedAt)}. Eerdere gegevens kunnen zichtbaar blijven.
+          <button onClick={() => void refresh()}>Opnieuw proberen</button>
+        </div>
+      )}
+      {error && lastUpdatedAt && (
         <div className="error-banner" role="alert">
           {error}
         </div>
       )}
       {notice && (
         <div className="notice-banner" role="status">
-          <span>{notice}</span><button className="text-button" aria-label="Melding sluiten" onClick={() => setNotice(null)}>Sluiten</button>
+          <span aria-hidden="true">✓</span><span>{notice}</span><button className="text-button" aria-label="Melding sluiten" onClick={() => setNotice(null)}>Sluiten</button>
         </div>
-      )}
-      {demo?.active && (
-        <section
-          className="demo-banner"
-          role="status"
-          aria-label="Demoscenario verkennen"
-          aria-live="polite"
-          aria-busy={demoBusy}
-        >
-          <div>
-            <span className="eyebrow">
-              Demoscenario · synthetische bewakingsgegevens
-            </span>
-            <strong>Simulatie van een PostgreSQL-storing</strong>
-            <p>
-              Bij de start van dit scenario raakte de storing{" "}
-              {demo.affected_count} afhankelijke services. Selecteer een node voor de actuele gezondheid en de meetgeschiedenis.
-            </p>
-          </div>
-          <div className="demo-actions">
-            <button
-              className="ghost"
-              onClick={() => {
-                setPanel("topology");
-                setTopologyMode("impact");
-                setBlastRadius(true);
-              }}
-            >
-              Impact volgen
-            </button>
-            <button
-              className="ghost"
-              onClick={() => {
-                const dataDomain = semanticTopology?.domains.find(
-                  (item) => item.name === "Data",
-                );
-                if (dataDomain) setTopologyLocation(domainLocation(dataDomain.id));
-                setPanel("topology");
-              }}
-            >
-              Data verkennen
-            </button>
-            <button className="ghost" onClick={() => setPanel("incidents")}>
-              Incident bekijken
-            </button>
-            {demo.enabled && (
-              <button
-                className="ghost"
-                onClick={() => void resetDemo()}
-                disabled={demoBusy}
-              >
-                Demo opnieuw starten
-              </button>
-            )}
-          </div>
-          <DemoWalkthrough
-            step={demoStep}
-            affectedCount={demo.affected_count}
-            busy={demoBusy}
-            onStepChange={setDemoWalkthroughStep}
-            onExit={() => void exitDemo()}
-          />
-        </section>
       )}
       <ConfirmDialog
         open={demoConfirm}
@@ -4662,10 +4693,16 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
         <section className="panel-section initial-load" aria-busy={loading}>
           <h2>{loading ? "Servicegegevens laden…" : "Servicegegevens niet beschikbaar"}</h2>
           {loading ? <p className="muted" role="status">De actuele toestand wordt opgehaald.</p> : (
-            <button className="ghost" onClick={() => {
-              setLoading(true);
-              void refresh();
-            }}>Opnieuw proberen</button>
+            <>
+              <p className="muted" role="alert">
+                De inventaris kon niet worden geladen. Probeer opnieuw.
+              </p>
+              {error && <small className="muted">Technische melding: {error}</small>}
+              <button className="primary" onClick={() => {
+                setLoading(true);
+                void refresh();
+              }}>Opnieuw proberen</button>
+            </>
           )}
         </section>
       ) : <>
@@ -4679,6 +4716,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
       {panel === "config" && renderConfig()}
       {panel === "topology" && (
         <>
+          {summary.total > 0 && (
           <TopologyCommandBar
             location={topologyLocation}
             setLocation={setTopologyLocation}
@@ -4687,7 +4725,6 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             mode={topologyMode}
             setMode={setTopologyMode}
             setImpact={setBlastRadius}
-            showImpact={Boolean(demo?.active || selectedIncident)}
             search={search}
             setSearch={setSearch}
             statusFilter={statusFilter}
@@ -4711,15 +4748,36 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             applications={applications}
             environments={environments}
             activeFilters={activeTopologyFilters}
-            onFit={graphListView ? undefined : () => flowInstance.current?.fitView({ padding: 0.16, maxZoom: 1 })}
-            onArrange={graphListView ? undefined : () => void autoArrangeGraph()}
-            inspectorOpen={inspectorOpen}
-            onToggleInspector={selected || selectedEdge ? () => setInspectorOpen(!inspectorOpen) : undefined}
-          />        <section
-          className="workspace topology-workspace"
+            lensCounts={{ problems: summary.problems, unresolved: summary.unresolved, impact: summary.impactIds.size }}
+          />
+          )}
+        <section
+          className={`workspace topology-workspace ${inspectorOpen && (selected || selectedEdge) ? "has-inspector" : ""} ${summary.total > 0 ? "" : "no-situation"}`}
         >
+          {summary.total > 0 && (
+          <SituationRail
+            summary={summary}
+            providers={providerStatuses}
+            activeStatus={statusFilter}
+            onStatus={(status) => {
+              if (topologyMode === "impact") {
+                setTopologyMode("landscape");
+                setBlastRadius(false);
+              }
+              setStatusFilter(statusFilter === status ? "all" : status);
+            }}
+            onRootCause={revealService}
+            onUnresolved={() => {
+              if (topologyMode === "impact") {
+                setTopologyMode("landscape");
+                setBlastRadius(false);
+              }
+              setStatusFilter("unresolved");
+            }}
+          />
+          )}
           <div className="canvas-card">
-            {loading && !services.length ? (
+            {(loading && !services.length) || (services.length > 0 && !topologySettled) ? (
             <div className="graph-skeleton" role="status">
                 {Array.from({ length: 8 }, (_, index) => (
                   <span key={index} className="skeleton-card" aria-hidden="true" />
@@ -4729,7 +4787,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             ) : services.length ? (
               <>
               {(
-                <div className="canvas-toolbar">
+                <div className={`canvas-toolbar ${graphListView ? "is-pinned" : ""}`}>
                   <button
                     className={graphListView ? "compact-button" : "ghost compact-button"}
                     aria-pressed={graphListView}
@@ -4742,6 +4800,55 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
                       Toont de sterkste {edges.length} van{" "}
                       {edges.length + (semanticGraph?.hiddenEdgeCount ?? 0)} relaties op dit niveau
                     </span>
+                  )}
+                  {!graphListView && (
+                    <button
+                      className={showMiniMap ? "compact-button" : "ghost compact-button"}
+                      aria-pressed={showMiniMap}
+                      onClick={() => setShowMiniMap(!showMiniMap)}
+                    >
+                      Minikaart
+                    </button>
+                  )}
+                  {!graphListView && (
+                    <button className="ghost compact-button" onClick={() => void autoArrangeGraph()}>
+                      Schikken
+                    </button>
+                  )}
+                  {(selected || selectedEdge) && (
+                    <button
+                      className={inspectorOpen ? "compact-button" : "ghost compact-button"}
+                      aria-pressed={inspectorOpen}
+                      onClick={() => inspectorOpen ? closeDetails() : setInspectorOpen(true)}
+                    >
+                      Details
+                    </button>
+                  )}
+                  {topologyLocation.level === "components" && !semanticTopology && (
+                    <>
+                      <button
+                        className={focusMode ? "compact-button" : "ghost compact-button"}
+                        aria-pressed={focusMode}
+                        onClick={() => setFocusMode(!focusMode)}
+                        disabled={!selectedId}
+                      >
+                        Focus op selectie
+                      </button>
+                      <select
+                        className="compact-select"
+                        aria-label="Applicatiecomponenten"
+                        value={applicationFilter}
+                        onChange={(event) => {
+                          setComponentScope(null);
+                          setApplicationFilter(event.target.value);
+                        }}
+                      >
+                        <option value="all">Alle applicaties</option>
+                        {applications.map((item) => (
+                          <option key={item}>{item}</option>
+                        ))}
+                      </select>
+                    </>
                   )}
                   {topologyLocation.level === "components" && (
                     <>
@@ -4764,22 +4871,48 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
               {nodes.length === 0 ? (
                 <div className="empty-state">
                   <Network size={36} strokeWidth={1.5} aria-hidden="true" />
-                  <strong>Geen services in deze weergave</strong>
-                  <span>Pas de filters aan of ga terug naar het landschap.</span>
-                  <button className="ghost" onClick={() => {
-                    resetServiceFilters("all");
-                    setTopologyMode("landscape");
-                    setBlastRadius(false);
-                    setTopologyLocation(topologyRoot());
-                  }}>Landschap zonder filters tonen</button>
+                  {search.trim() && tableFilterCount === 0 ? (
+                    <>
+                      <strong>Geen resultaat voor “{search.trim()}” op dit niveau</strong>
+                      {searchMatches.length ? (
+                        <>
+                          <span>Elders op de kaart:</span>
+                          <span className="empty-matches">
+                            {searchMatches.map((item) => (
+                              <button key={item.service.id} className="ghost compact-button" onClick={() => revealService(item.service.id)}>
+                                {item.service.name}
+                              </button>
+                            ))}
+                          </span>
+                        </>
+                      ) : (
+                        <span>Geen enkele service heeft die naam, beschrijving of tag.</span>
+                      )}
+                      <button className="text-button" onClick={() => setSearch("")}>Zoekterm wissen</button>
+                    </>
+                  ) : (
+                    <>
+                      <strong>Geen services in deze weergave</strong>
+                      <span>
+                        {activeTopologyFilters.filter((filter) => filter.value !== "all").map((filter) => `${filter.label}: ${filter.text}`).join(" · ") || "De huidige lens"}{" "}
+                        laat hier niets over.
+                      </span>
+                      <button className="ghost" onClick={() => {
+                        resetServiceFilters("all");
+                        setSearch("");
+                        setBlastRadius(false);
+                        setTopologyLocation(topologyRoot());
+                      }}>Landschap zonder filters tonen</button>
+                    </>
+                  )}
                 </div>
               ) : graphListView ? (
                 <GraphListView nodes={nodes} edges={edges} onOpen={openGraphNode} />
               ) : (
-              <div className="flow-host" onKeyDown={onGraphKeyDown}>
+              <div className="flow-host" onFocusCapture={graphMotion.onFocusCapture} onBlurCapture={graphMotion.onBlurCapture} onKeyDown={onGraphKeyDown}>
               <ReactFlow
-                nodes={nodes}
-                edges={edges}
+                nodes={measuredNodes}
+                edges={graphMotion.edges}
                 onNodesChange={onNodesChange}
                 nodeTypes={nodeTypes}
                 edgeTypes={edgeTypes}
@@ -4788,7 +4921,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
                 nodesConnectable={editMode && topologyLocation.level === "components"}
                 onInit={(instance) => {
                   flowInstance.current = instance;
-                  instance.fitView({ padding: 0.16, maxZoom: 1 });
+                  instance.fitView({ padding: 0.1, maxZoom: 1 });
                 }}
                 onNodeClick={(_, node) => openGraphNode(node)}
                 onNodeMouseEnter={(_, node) => setHoveredNodeId(node.id)}
@@ -4808,8 +4941,8 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
                   void persistNodePosition(node as ServiceNode)
                 }
               >
-                <Background color="#2a333f" gap={22} size={1.2} />
-                <Controls />
+                <Background color="#36404c" gap={24} size={1.4} />
+                <Controls showInteractive={false} />
                 {showMiniMap && <MiniMap pannable zoomable />}
               </ReactFlow>
               </div>
@@ -4836,229 +4969,11 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
             <button
               className="ghost icon-button drawer-close"
               aria-label="Inspector sluiten"
-              onClick={() => setInspectorOpen(false)}
+              onClick={closeDetails}
             >
               <X size={18} aria-hidden="true" />
             </button>
             {selectedEdge ? renderEdgeInspector() : renderInspector()}
-            <div className="graph-tools panel-section">
-              <div className="panel-heading">
-                <span className="eyebrow">Topologiebediening</span>
-                <button
-                  className="ghost"
-                  onClick={() => setInspectorOpen(!inspectorOpen)}
-                >
-                  {inspectorOpen ? "Inspector verbergen" : "Inspector tonen"}
-                </button>
-              </div>
-              <div className="mode-tabs" aria-label="Topologiemodus">
-                {(
-                  [
-                    "landscape",
-                    "dependencies",
-                    "impact",
-                  ] as TopologyMode[]
-                ).map((mode) => (
-                  <button
-                    key={mode}
-                    className={topologyMode === mode ? "active" : "ghost"}
-                    onClick={() => {
-                      setTopologyMode(mode);
-                      if (mode === "impact") setBlastRadius(true);
-                      else {
-                        setBlastRadius(false);
-                        setComponentScope(null);
-                        if (mode === "landscape") {
-                          setSemanticScope({
-                            domainId: null,
-                            applicationId: null,
-                          });
-                        }
-                      }
-                    }}
-                  >
-                    {mode === "impact"
-                      ? "Incidentimpact"
-                      : modeText(mode)}
-                  </button>
-                ))}
-              </div>
-              {semanticTopology &&
-                (semanticScope.domainId || semanticScope.applicationId) && (
-                  <div
-                    className="topology-breadcrumbs"
-                    aria-label="Topologiehiërarchie"
-                  >
-                    <button
-                      className="text-button"
-                      onClick={() => {
-                        setSemanticScope({
-                          domainId: null,
-                          applicationId: null,
-                        });
-                        setTopologyMode("landscape");
-                      }}
-                    >
-                      Domeinen
-                    </button>
-                    {semanticScope.domainId && (
-                      <>
-                        <span>›</span>
-                        <button
-                          className="text-button"
-                          onClick={() =>
-                            setSemanticScope((scope) => ({
-                              ...scope,
-                              applicationId: null,
-                            }))
-                          }
-                        >
-                          {semanticTopology.domains.find(
-                            (item) => item.id === semanticScope.domainId,
-                          )?.name ?? "Domein"}
-                        </button>
-                      </>
-                    )}
-                    {semanticScope.applicationId && (
-                      <>
-                        <span>›</span>
-                        <span>
-                          {semanticTopology.applications.find(
-                            (item) => item.id === semanticScope.applicationId,
-                          )?.name ?? "Applicatie"}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                )}
-              {topologyLocation.level === "components" && !semanticTopology && (
-                <>
-                  <label className="scope-label">
-                    {componentScope
-                      ? `Landschapsgroep: ${componentScope.label}`
-                      : "Applicatiecomponenten"}
-                  </label>
-                  <select
-                    aria-label="Applicatiecomponenten"
-                    value={applicationFilter}
-                    onChange={(event) => {
-                      setComponentScope(null);
-                      setApplicationFilter(event.target.value);
-                    }}
-                  >
-                    <option value="all">Alle applicaties</option>
-                    {applications.map((item) => (
-                      <option key={item}>{item}</option>
-                    ))}
-                  </select>
-                </>
-              )}
-              <div className="button-row wrap">
-                <button
-                  className={focusMode ? "" : "ghost"}
-                  onClick={() => setFocusMode(!focusMode)}
-                  disabled={
-                    !selectedId ||
-                    topologyLocation.level !== "components" ||
-                    Boolean(semanticTopology)
-                  }
-                >
-                  Focus op selectie
-                </button>
-                <button
-                  className={blastRadius ? "" : "ghost"}
-                  onClick={() => {
-                    setBlastRadius(!blastRadius);
-                    setTopologyMode("impact");
-                  }}
-                  disabled={!demo?.active && !selectedIncident}
-                >
-                  Impact tonen
-                </button>
-                <button
-                  className="ghost"
-                  onClick={() => void autoArrangeGraph()}
-                >
-                  Automatisch schikken
-                </button>
-                <button
-                  className="ghost"
-                  onClick={() =>
-                    flowInstance.current?.fitView({ padding: 0.16 })
-                  }
-                >
-                  Passend tonen
-                </button>
-                <button
-                  className={showMiniMap ? "" : "ghost"}
-                  onClick={() => setShowMiniMap(!showMiniMap)}
-                >
-                  Minikaart
-                </button>
-              </div>
-              <div className="filter-row">
-                <input
-                  aria-label="Topologie doorzoeken"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Alle services doorzoeken"
-                />
-                <select
-                  aria-label="Filter op status"
-                  value={statusFilter}
-                  onChange={(event) =>
-                    setStatusFilter(event.target.value as FilterStatus)
-                  }
-                >
-                  <option value="all">Alle statussen</option>
-                  {(
-                    [
-                      "healthy",
-                      "degraded",
-                      "down",
-                      "recovering",
-                      "unmonitored",
-                      "unknown",
-                      "maintenance",
-                    ] as HealthStatus[]
-                  ).map((item) => (
-                    <option key={item} value={item}>
-                      {statusLabel(item)}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Filter op groep"
-                  value={groupFilter}
-                  onChange={(event) => setGroupFilter(event.target.value)}
-                >
-                  <option value="all">Alle groepen</option>
-                  {groups.map((item) => (
-                    <option key={item}>{item}</option>
-                  ))}
-                </select>
-              </div>
-              <p className="muted compact">
-                {topologyMode === "landscape"
-                  ? semanticScope.domainId
-                    ? "Applicatieweergave voor het geselecteerde operationele domein. Selecteer een applicatie om de componenten te bekijken."
-                    : "Het landschap is geordend per operationeel domein. Selecteer een domein om de applicaties te verkennen."
-                  : editMode
-                    ? "Sleep componentnodes om hun plaats vast te zetten. Nieuwe semantische relaties worden bevestigd als handmatige afhankelijkheden."
-                    : focusMode
-                      ? "Toont twee afhankelijkheidsniveaus rond de geselecteerde service."
-                      : blastRadius
-                        ? "Toont de hoofdoorzaak en de impact op afhankelijke services."
-                        : "Pijlen wijzen van een afhankelijkheid naar de service die ervan afhangt. Selecteer een relatie voor het bewijs."}
-              </p>
-              <button
-                className={editMode ? "" : "ghost"}
-                onClick={() => setEditMode(!editMode)}
-                disabled={topologyLocation.level !== "components"}
-              >
-                {editMode ? "Klaar met bewerken" : "Componenten bewerken"}
-              </button>
-            </div>
             {formOpen && renderServiceForm()}
           </aside>
           )}
@@ -5067,6 +4982,7 @@ ${dependents.length} service(s) zijn ervan afhankelijk en verliezen die afhankel
       )}
       </>}
       </main>
+      </div>
     </div>
   );
 }

@@ -15,6 +15,22 @@ describe("topology layout", () => {
     expect(await arrangeTopology(nodes, edges)).toBe(first);
   });
 
+  it("routes a multi-level graph in the fallback solver", async () => {
+    const graph = await arrangeTopology([node("db"), node("api"), node("ui")], [
+      { id: "one", source: "db", target: "api" },
+      { id: "two", source: "api", target: "ui" },
+    ]);
+    expect(graph.positions.db.x).toBeLessThan(graph.positions.api.x);
+    expect(graph.positions.api.x).toBeLessThan(graph.positions.ui.x);
+    expect(graph.routes.one.length).toBeGreaterThan(1);
+    const vertical = await arrangeTopology([node("db"), node("api"), node("ui")], [
+      { id: "one", source: "db", target: "api" },
+      { id: "two", source: "api", target: "ui" },
+    ], true);
+    expect(vertical.positions.db.y).toBeLessThan(vertical.positions.api.y);
+    expect(vertical.positions.api.y).toBeLessThan(vertical.positions.ui.y);
+  }, 30_000);
+
   it("keeps the layout cache bounded", async () => {
     clearTopologyLayoutCache();
     const firstNodes = [node("n0")];

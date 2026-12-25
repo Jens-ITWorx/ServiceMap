@@ -4,11 +4,15 @@
   taken inside a read transaction, safe while ServiceMap runs) to
   ``<data dir>/backups`` and checked with ``PRAGMA quick_check`` before
   they count. A copy that fails the check is deleted, never kept.
-* Rotation keeps the newest ``keep`` scheduled/manual backups; pre-restore
-  safety copies are rotated the same way.
+* Rotation keeps the newest ``keep`` scheduled/manual backups and also the
+  newest one of each of the last ``keep`` days with a backup, so a series of
+  restarts or manual copies cannot push out the daily history. Pre-restore
+  safety copies are rotated by count.
 * Restore uses SQLite's online backup API from the chosen file into the
   live database: it is transactional and needs no file swapping under open
-  WAL connections. A fresh ``pre-restore`` backup is taken first.
+  WAL connections. A fresh ``pre-restore`` backup is taken first, and the
+  restored database is upgraded to the running release's schema. If that
+  upgrade fails, the safety copy is put back.
 * Legacy pre-upgrade copies (``servicemap-v*-pre-*.sqlite3`` next to the
   database) are pruned to the newest ``legacy_keep`` only after a new
   backup passed its check.
@@ -22,7 +26,7 @@ import sqlite3
 import tempfile
 import threading
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -103,6 +107,19 @@ class BackupManager:
         self._prune_legacy()
         return next(item for item in self.list() if item.name == name)
 
+    def create_if_due(self, max_age: timedelta, now: datetime | None = None) -> BackupInfo | None:
+        """Back up only when the newest scheduled copy is old enough.
+
+        Scheduling by age instead of by uptime means that a restart neither
+        adds an extra copy nor postpones the next one.
+        """
+
+        now = now or datetime.now(UTC)
+        newest = next((item.created_at for item in self.list() if item.kind == "backup"), None)
+        if newest is not None and timedelta(0) <= now - newest < max_age:
+            return None
+        return self.create(now=now)
+
     def restore(self, name: str) -> BackupInfo:
         with _backup_lock:
             return self._restore(name)
@@ -116,11 +133,23 @@ class BackupManager:
         # The selected source may itself be the oldest pre-restore copy.
         # Rotate only after SQLite has finished reading it.
         safety = self._create("pre-restore")
+        self._copy_into_live(source)
+        try:
+            # An older backup lacks tables and columns that this release reads.
+            self.store.migrate()
+        except Exception as exc:
+            self._copy_into_live(self.directory / safety.name)
+            self.store.migrate()
+            raise RuntimeError(
+                "De back-up kon niet worden bijgewerkt naar deze versie; de vorige gegevens zijn teruggezet"
+            ) from exc
+        self._rotate()
+        return safety
+
+    def _copy_into_live(self, source: Path) -> None:
         # closing(): a sqlite3 connection's own context manager only commits.
         with closing(self._open_readonly(source)) as src, closing(sqlite3.connect(self.store.path, timeout=30)) as dst:
             src.backup(dst)
-        self._rotate()
-        return safety
 
     @staticmethod
     def _open_readonly(path: Path) -> sqlite3.Connection:
@@ -137,9 +166,17 @@ class BackupManager:
         return bool(result and result[0] == "ok" and tables)
 
     def _rotate(self) -> None:
-        for kind in ("backup", "pre-restore"):
-            for stale in [item for item in self.list() if item.kind == kind][self.keep:]:
-                (self.directory / stale.name).unlink(missing_ok=True)
+        items = self.list()  # newest first
+        backups = [item for item in items if item.kind == "backup"]
+        newest_per_day: dict[object, str] = {}
+        for item in backups:
+            newest_per_day.setdefault(item.created_at.date(), item.name)
+        kept = {item.name for item in backups[:self.keep]}
+        kept.update(list(newest_per_day.values())[:self.keep])
+        kept.update([item.name for item in items if item.kind == "pre-restore"][:self.keep])
+        for item in items:
+            if item.name not in kept:
+                (self.directory / item.name).unlink(missing_ok=True)
 
     def _prune_legacy(self) -> list[str]:
         folder = self.store.path.parent

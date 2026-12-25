@@ -98,7 +98,7 @@ def _validate_acyclic(services: list[ConfigService]) -> None:
         visit(node)
 
 
-def _validate_import_graph(store: Store, document: ConfigDocument, mode: str) -> None:
+def _validate_import_graph(store: Store, document: ConfigDocument, mode: str) -> dict[str, list[str]]:
     if mode not in {"merge", "replace"}:
         raise ValueError("Importmodus moet merge of replace zijn")
 
@@ -130,6 +130,7 @@ def _validate_import_graph(store: Store, document: ConfigDocument, mode: str) ->
             )
 
     _validate_acyclic(list(projected.values()))
+    return {item.name: item.depends_on for item in projected.values()}
 
 
 def export_document(store: Store) -> ConfigDocument:
@@ -148,3 +149,16 @@ def serialize_document(document: ConfigDocument, format_name: str) -> str:
 def import_document(store: Store, document: ConfigDocument, mode: str) -> ConfigImportResult:
     _validate_import_graph(store, document, mode)
     return store.import_config_services(document.services, mode)
+
+
+def preview_import(store: Store, document: ConfigDocument, mode: str) -> dict:
+    graph = _validate_import_graph(store, document, mode)
+    current = {item.name.casefold(): item.name for item in store.list_services()}
+    names = [item.name for item in document.services]
+    replace = mode == "replace"
+    return {
+        "graph": graph,
+        "created": [name for name in names if replace or name.casefold() not in current],
+        "updated": [name for name in names if not replace and name.casefold() in current],
+        "deleted": list(current.values()) if replace else [],
+    }

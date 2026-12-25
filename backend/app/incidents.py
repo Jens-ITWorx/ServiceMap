@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import os
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from .health import TopologyHealth, topology_health
 from .models import (
     Criticality,
+    EvidenceScope,
     HealthStatus,
     IncidentCandidate,
     IncidentOverview,
     IncidentRecord,
+    IncidentResolution,
     IncidentStatus,
     Service,
 )
@@ -38,6 +41,30 @@ def affected_service_ids(root_id: str, services: list[Service]) -> list[str]:
     return sorted(seen)
 
 
+def _down_dependency(service: Service, by_id: dict[str, Service], health: TopologyHealth) -> bool:
+    """Whether a failure further down the chain can explain this one.
+
+    The walk passes through every dependency that is not directly healthy: an
+    unknown or degraded API between a site and its failed database does not
+    make the site a separate root cause. A directly healthy dependency shows
+    that the failure did not travel along that path, so the walk stops there.
+    """
+
+    seen = {service.id}
+    queue = list(service.depends_on)
+    while queue:
+        current = queue.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        if health.effective.get(current) == HealthStatus.DOWN:
+            return True
+        node = by_id.get(current)
+        if node is not None and health.direct.get(current) != HealthStatus.HEALTHY:
+            queue.extend(node.depends_on)
+    return False
+
+
 def incident_overview(store: Store, *, health: TopologyHealth | None = None) -> IncidentOverview:
     health = health or topology_health(store)
     services = health.services
@@ -55,12 +82,7 @@ def incident_overview(store: Store, *, health: TopologyHealth | None = None) -> 
         state = effective[service.id]
         if state != HealthStatus.DOWN or service.maintenance_enabled:
             continue
-        down_dependencies = [
-            dependency_id
-            for dependency_id in service.depends_on
-            if effective.get(dependency_id) == HealthStatus.DOWN
-        ]
-        if down_dependencies:
+        if _down_dependency(service, by_id, health):
             continue
         affected_ids = affected_service_ids(service.id, services)
         affected_names = [by_id[item].name for item in affected_ids if item in by_id]
@@ -98,6 +120,55 @@ def _severity(service: Service) -> Criticality:
 # open one (the later duplicate cleanup then left two journal entries).
 _SYNC_LOCK = threading.RLock()
 _DEFAULT_RESOLUTION_REASON = "Hoofdoorzaak hersteld; incident opgelost"
+
+
+def _evidence_grace() -> timedelta:
+    """How long an incident survives without any current evidence of its root."""
+
+    try:
+        seconds = int(os.getenv("SERVICEMAP_INCIDENT_EVIDENCE_GRACE_SECONDS", "3600"))
+    except ValueError:
+        seconds = 3600
+    return timedelta(seconds=max(0, seconds))
+
+
+def _resolution_for(
+    store: Store,
+    incident: IncidentRecord,
+    root: Service | None,
+    direct: HealthStatus,
+    now: datetime,
+) -> tuple[IncidentResolution, str] | None:
+    """Decide whether an incident may close, and say honestly why.
+
+    Missing evidence is not recovery. An unreachable provider or a removed
+    container leaves the root unknown; the incident then stays open for the
+    grace period and closes afterwards without claiming that it recovered.
+    """
+
+    if root is None:
+        return IncidentResolution.NOT_MONITORED, "Service verwijderd; incident gesloten"
+    if not root.enabled:
+        return IncidentResolution.NOT_MONITORED, "Service uitgeschakeld; incident gesloten"
+    if direct in {HealthStatus.DOWN, HealthStatus.DEGRADED, HealthStatus.RECOVERING}:
+        return None
+    if direct == HealthStatus.MAINTENANCE:
+        return IncidentResolution.NOT_MONITORED, "Onderhoud gestart; incident gesloten"
+    if direct == HealthStatus.UNMONITORED:
+        return IncidentResolution.NOT_MONITORED, "Service wordt niet meer bewaakt; incident gesloten"
+    if direct == HealthStatus.HEALTHY:
+        return IncidentResolution.RECOVERED, _DEFAULT_RESOLUTION_REASON
+    claims = [
+        item.valid_until
+        for item in store.health_evidence_for_service(root.id)
+        if item.active and item.scope == EvidenceScope.COMPONENT
+    ]
+    if now - max(claims, default=incident.latest_update_at) <= _evidence_grace():
+        return None
+    return (
+        IncidentResolution.NO_EVIDENCE,
+        "Gesloten zonder bevestigd herstel: er is geen actueel bewijs meer over deze service",
+    )
 
 
 def sync_incidents(store: Store, *, resolution_reason: str = _DEFAULT_RESOLUTION_REASON) -> list[IncidentRecord]:
@@ -186,18 +257,22 @@ def _sync_incidents_locked(
     for root_id, incident in list(active.items()):
         if any(candidate.service_id == root_id for candidate in overview.candidates):
             continue
-        root = services.get(root_id)
-        if (
-            (root is None or health.direct.get(root_id, HealthStatus.UNKNOWN) not in {
-                HealthStatus.DOWN,
-                HealthStatus.DEGRADED,
-                HealthStatus.RECOVERING,
-            })
-            and incident.status != IncidentStatus.RESOLVED
-        ):
+        if incident.status == IncidentStatus.RESOLVED:
+            continue
+        direct = health.direct.get(root_id, HealthStatus.UNKNOWN)
+        decision = _resolution_for(store, incident, services.get(root_id), direct, now)
+        if decision is not None:
+            resolution, message = decision
+            if resolution_reason != _DEFAULT_RESOLUTION_REASON:
+                message = resolution_reason
             resolved = incident.model_copy(
-                update={"status": IncidentStatus.RESOLVED, "resolved_at": now, "latest_update_at": now}
+                update={
+                    "status": IncidentStatus.RESOLVED,
+                    "resolved_at": now,
+                    "latest_update_at": now,
+                    "resolution": resolution,
+                }
             )
             store.upsert_incident(resolved)
-            store.append_incident_event(incident.id, "incident.resolved", resolution_reason, root_id)
+            store.append_incident_event(incident.id, "incident.resolved", message, root_id)
     return health, overview

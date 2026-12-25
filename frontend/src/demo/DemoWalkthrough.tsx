@@ -26,7 +26,7 @@ type DemoWalkthroughProps = {
   affectedCount: number;
   busy: boolean;
   onStepChange: (step: number) => void;
-  onExit: () => void;
+  onClose: () => void;
 };
 
 export function DemoWalkthrough({
@@ -34,14 +34,14 @@ export function DemoWalkthrough({
   affectedCount,
   busy,
   onStepChange,
-  onExit,
+  onClose,
 }: DemoWalkthroughProps) {
   const current = demoWalkthroughSteps[step] ?? demoWalkthroughSteps[0];
   return (
     <section className="demo-walkthrough" aria-label="Demorondleiding">
       <div className="demo-walkthrough-copy">
-        <span className="eyebrow">
-          Demorondleiding · {step + 1} / {demoWalkthroughSteps.length}
+        <span className="tour-steps" role="img" aria-label={`Stap ${step + 1} van ${demoWalkthroughSteps.length}`}>
+          {demoWalkthroughSteps.map((item, index) => <i key={item.title} className={index <= step ? "is-done" : ""} />)}
         </span>
         <strong>{current.title}</strong>
         <p>
@@ -68,8 +68,8 @@ export function DemoWalkthrough({
         >
           {step === demoWalkthroughSteps.length - 1 ? "Opnieuw" : "Volgende"}
         </button>
-        <button onClick={onExit} disabled={busy}>
-          Demo afsluiten
+        <button className="ghost" onClick={onClose}>
+          Rondleiding sluiten
         </button>
       </div>
     </section>

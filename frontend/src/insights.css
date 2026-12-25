@@ -1,0 +1,29 @@
+.facts,.preview { display:grid; gap:10px; min-width:0; overflow-wrap:anywhere }
+.facts p,.preview p { margin:0; line-height:1.55 }
+.facts small,.probe-reading,.preview { color:var(--text-2) }
+.facts summary,.preview summary { cursor:pointer }
+.impact-tree { display:grid; gap:5px; padding-left:12px; border-left:1px solid var(--accent) }
+.impact-tree button { text-align:left; display:flex; flex-wrap:wrap; gap:8px; align-items:center }
+.impact-tree button:first-child { color:var(--bad) }
+.partial-warning { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:8px; background:var(--surface-2); color:var(--warn) }
+.config-panel fieldset { border:0; padding:0; min-width:0 }
+.history-strip:has(button) { height:auto; overflow-x:auto; padding:5px; gap:3px }
+.history-strip button.history-dot { border:0; min-width:10px; min-height:24px; padding:0; flex:1; background:currentColor }
+.history-strip button[aria-current=true] { outline:2px solid var(--text); outline-offset:1px }
+.probe-reading { display:block; line-height:1.5; margin:6px 0 12px; overflow-wrap:anywhere }
+.inventory-tools { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:10px 0 }
+.inventory-tools select { width:auto; max-width:100% }
+.shell.motion-on button:active:not(:disabled) { transform:translateY(1px) }
+.shell.motion-on .topology-drawer.leaving { animation:close-panel .16s ease both }
+@keyframes close-panel { to { opacity:0; transform:translateX(14px) } }
+@media(min-width:761px){.shell.presentation.idle .rail:not(:hover):not(:focus-within){opacity:0;pointer-events:none}}
+.shell.presentation .system-verdict strong {font-size:clamp(15px,1.35vw,22px)}
+.shell .rail {transition:opacity .25s ease}
+.shell.motion-on .task-progress {animation:sm-breathe 1s ease-in-out infinite}
+.task-progress {position:fixed;bottom:80px;right:20px;z-index:80;background:var(--surface-2);padding:10px 16px;border:1px solid var(--accent)}
+
+.trend {display:flex;gap:4px;margin-top:8px}
+.trend span {height:8px;flex:1;background:currentColor;border-radius:2px}
+.inventory-tools button,.inventory-tools select {min-height:34px;padding:5px 9px}
+@media(max-width:760px){.inventory-tools button,.inventory-tools select {min-height:44px}}
+.shell.motion-off * {transition:none!important}

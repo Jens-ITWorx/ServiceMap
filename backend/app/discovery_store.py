@@ -87,7 +87,7 @@ class DiscoveryStore:
 
     def __init__(self, store: Store) -> None:
         self.store = store
-        self._init_schema()
+        store.register_schema(self._init_schema)
         self.ensure_baseline_snapshot()
 
     def _connect(self) -> sqlite3.Connection:
@@ -732,6 +732,12 @@ class DiscoveryStore:
         with self._connect() as db:
             rows = db.execute(query, params).fetchall()
         return [self._suggestion(row) for row in rows]
+
+    def open_suggestion_count(self) -> int:
+        with self._connect() as db:
+            return int(db.execute(
+                "SELECT COUNT(*) FROM topology_suggestions WHERE status = ?", (SuggestionStatus.OPEN.value,)
+            ).fetchone()[0])
 
     def get_suggestion(self, suggestion_id: str) -> TopologySuggestion | None:
         with self._connect() as db:

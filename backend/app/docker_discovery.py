@@ -86,6 +86,7 @@ class DockerHealthObservation:
     state: str
     health: str | None
     healthcheck_present: bool
+    compose_project: str | None = None
 
 
 @dataclass(frozen=True)
@@ -488,6 +489,7 @@ def observe_container_health(docker_host: str) -> list[DockerHealthObservation]:
                     state=str(item.get("State", "unknown")),
                     health=health,
                     healthcheck_present=health is not None,
+                    compose_project=labels.get("com.docker.compose.project") or None,
                 )
             )
         return observations
@@ -520,10 +522,14 @@ def _observe_container_health_full(docker_host: str) -> list[DockerHealthObserva
                         else None
                     ),
                     healthcheck_present=bool(config.get("Healthcheck")),
+                    compose_project=raw_labels.get("com.docker.compose.project") or None,
                 )
             )
         return observations
-    except (DockerException, DockerProviderError) as exc:
+    except DockerProviderError as exc:
+        # These messages are our own fixed texts, without addresses or tokens.
+        raise RuntimeError(f"Docker-waarneming niet beschikbaar: {exc}") from exc
+    except DockerException as exc:
         raise RuntimeError(f"Docker-waarneming niet beschikbaar: {type(exc).__name__}") from exc
     finally:
         close = getattr(client, "close", None)

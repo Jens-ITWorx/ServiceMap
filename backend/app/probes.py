@@ -124,13 +124,30 @@ async def _probe_once_with_metadata(service: Service, timeout_seconds: float) ->
     )
     writer.close()
     await writer.wait_closed()
-    return HealthStatus.HEALTHY, f"TCP {service.host}:{service.port} reachable", {}
+    return HealthStatus.HEALTHY, f"TCP {service.host}:{service.port} bereikbaar", {}
 
 
 async def _probe_once(service: Service, timeout_seconds: float) -> tuple[HealthStatus, str]:
     status, detail, metadata = await _probe_once_with_metadata(service, timeout_seconds)
     _probe_metadata.set(metadata)
     return status, detail
+
+
+def _certificate_error(exc: ssl.SSLCertVerificationError) -> str:
+    """Name the actual problem; an expired certificate is not a wrong hostname."""
+
+    code = getattr(exc, "verify_code", 0)
+    if code == 10:
+        reason = "TLS-certificaat verlopen"
+    elif code == 9:
+        reason = "TLS-certificaat nog niet geldig"
+    elif code in {62, 64}:
+        reason = "TLS-hostnaam komt niet overeen"
+    elif code in {18, 19, 20, 21}:
+        reason = "TLS-certificaat niet vertrouwd"
+    else:
+        reason = "TLS-certificaat ongeldig"
+    return f"{reason}: {exc}"
 
 
 async def probe_service(
@@ -171,14 +188,14 @@ async def probe_service(
                 metadata = _probe_metadata.get() or {}
                 latency_ms = round((perf_counter() - started) * 1000, 2)
                 if attempt > 1:
-                    detail = f"{detail} after {attempt} attempts"
+                    detail = f"{detail} na {attempt} pogingen"
                 break
             except (TimeoutError, httpx.HTTPError, OSError, ssl.SSLError, socket.gaierror) as exc:
                 latency_ms = round((perf_counter() - started) * 1000, 2)
                 detail = f"{type(exc).__name__}: {exc}"
                 if isinstance(exc, ssl.CertificateError):
                     status = HealthStatus.DOWN
-                    detail = f"TLS-hostnaam komt niet overeen: {exc}"
+                    detail = _certificate_error(exc)
                 if attempt < attempts:
                     await asyncio.sleep(min(0.2 * attempt, 1.0))
             except Exception as exc:  # noqa: BLE001 - one bad target must not fail a whole cycle

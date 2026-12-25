@@ -438,7 +438,11 @@ export type IncidentRecord = {
   affected_service_names: string[];
   severity: Criticality;
   latest_update_at: string;
+  resolution?: IncidentResolution | null;
 };
+
+/** Why an incident closed; only "recovered" means that recovery was observed. */
+export type IncidentResolution = "recovered" | "manual" | "no_evidence" | "not_monitored";
 
 export type IncidentTimelineEvent = {
   id: string;
@@ -461,6 +465,7 @@ export type IncidentOverview = {
   degraded_service_ids: string[];
   down_service_ids: string[];
   incidents: IncidentRecord[];
+  total_incidents?: number;
 };
 
 export type EventRecord = {
@@ -672,6 +677,7 @@ export type DiscoveryStatus = {
   current: DiscoveryRun | null;
   last_completed: DiscoveryRun | null;
   active: boolean;
+  open_suggestions?: number;
 };
 
 export type ReconcileResult = {
@@ -751,7 +757,23 @@ function requestHeaders(init?: RequestInit, token: string | null = accessToken):
   return headers;
 }
 
-async function request<T>(url: string, init?: RequestInit, token: string | null = accessToken): Promise<T> {
+const pendingReads = new Map<string, Promise<unknown>>();
+function request<T>(url: string, init?: RequestInit, token: string | null = accessToken): Promise<T> {
+  if (init || token !== accessToken) {
+    pendingReads.clear();
+    return performRequest<T>(url, init, token);
+  }
+  const key = JSON.stringify([token, url]);
+  const pending = pendingReads.get(key);
+  if (pending) return pending as Promise<T>;
+  const read = performRequest<T>(url, init, token).finally(() => {
+    if (pendingReads.get(key) === read) pendingReads.delete(key);
+  });
+  pendingReads.set(key, read);
+  return read;
+}
+
+async function performRequest<T>(url: string, init?: RequestInit, token: string | null = accessToken): Promise<T> {
   // Spread init first: a caller's headers are merged above, never dropped.
   const response = await fetch(url, { ...init, headers: requestHeaders(init, token) });
 
@@ -780,6 +802,8 @@ export type AlertSettings = {
   reminder_minutes: number;
   public_url: string;
   ntfy_token_set?: boolean;
+  delivery_error?: string | null;
+  last_delivered_at?: string | null;
 };
 
 export type BackupInfo = {
@@ -862,6 +886,9 @@ export const api = {
     request<HealthResolution>(`/api/v1/services/${serviceId}/evidence`),
   providers: () => request<ProviderStatus[]>("/api/v1/providers"),
   incidents: () => request<IncidentOverview>("/api/v1/incidents"),
+  /** Closed incidents detected before the given time, newest first. */
+  olderIncidents: (before: string) =>
+    request<IncidentOverview>(`/api/v1/incidents?before=${encodeURIComponent(before)}`),
   incident: (incidentId: string) =>
     request<IncidentDetail>(`/api/v1/incidents/${incidentId}`),
   acknowledgeIncident: (incidentId: string) =>
@@ -897,6 +924,9 @@ export const api = {
     request<DemoMutationResult>("/api/v1/demo/reset", { method: "POST" }),
   exitDemo: () =>
     request<DemoMutationResult>("/api/v1/demo/exit", { method: "POST" }),
+  previewConfig: (content: string, format: "yaml" | "json", mode: "merge" | "replace") =>
+    request<{created: string[]; updated: string[]; deleted: string[]; graph: Record<string, string[]>}>(
+      "/api/v1/config/preview", { method: "POST", body: JSON.stringify({content, format, mode}) }),
   importConfig: (
     content: string,
     format: "yaml" | "json",
@@ -911,10 +941,10 @@ export const api = {
     if (!response.ok) throw new Error(`Exporteren mislukt (${response.status})`);
     return response.text();
   },
-  discoverDocker: (dockerHost: string) =>
+  discoverDocker: (dockerHost?: string) =>
     request<DockerDiscoveryResult>("/api/v1/docker/discover", {
       method: "POST",
-      body: JSON.stringify({ docker_host: dockerHost }),
+      body: JSON.stringify({ docker_host: dockerHost || undefined }),
     }),
   runDiscovery: (
     dockerHost?: string,

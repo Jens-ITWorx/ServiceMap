@@ -22,7 +22,6 @@ type TopologyCommandBarProps = {
   mode: TopologyMode;
   setMode: (mode: TopologyMode) => void;
   setImpact: (enabled: boolean) => void;
-  showImpact: boolean;
   search: string;
   setSearch: (value: string) => void;
   statusFilter: FilterStatus;
@@ -45,12 +44,12 @@ type TopologyCommandBarProps = {
   domains: string[];
   applications: string[];
   environments: string[];
-  activeFilters: Array<{ label: string; value: string; clear: () => void }>;
-  onFit?: () => void;
-  onArrange?: () => void;
-  inspectorOpen: boolean;
-  onToggleInspector?: () => void;
+  activeFilters: Array<{ label: string; value: string; text: string; clear: () => void }>;
+  /** Counts from the shared system summary, so a lens never promises more than it shows. */
+  lensCounts: { problems: number; unresolved: number; impact: number };
 };
+
+type Lens = "all" | "problems" | "unresolved" | "impact";
 
 export function TopologyCommandBar({
   location,
@@ -60,7 +59,6 @@ export function TopologyCommandBar({
   mode,
   setMode,
   setImpact,
-  showImpact,
   search,
   setSearch,
   statusFilter,
@@ -84,11 +82,33 @@ export function TopologyCommandBar({
   applications,
   environments,
   activeFilters,
-  onFit,
-  onArrange,
-  inspectorOpen,
-  onToggleInspector,
+  lensCounts,
 }: TopologyCommandBarProps) {
+  const activeLens: Lens | null =
+    mode === "impact"
+      ? "impact"
+      : statusFilter === "all" || statusFilter === "problems" || statusFilter === "unresolved"
+        ? statusFilter
+        : null;
+  const chooseLens = (lens: Lens) => {
+    if (lens === "impact") {
+      setStatusFilter("all");
+      setMode("impact");
+      setImpact(true);
+      return;
+    }
+    if (mode === "impact") {
+      setMode("landscape");
+      setImpact(false);
+    }
+    setStatusFilter(lens);
+  };
+  const lenses: { id: Lens; label: string; count?: number; title: string }[] = [
+    { id: "all", label: "Alles", title: "Alle services op dit niveau" },
+    { id: "problems", label: "Problemen", count: lensCounts.problems, title: "Uitgevallen, verminderd en herstellend" },
+    { id: "unresolved", label: "Onopgelost", count: lensCounts.unresolved, title: "Services zonder actueel gezondheidsbewijs" },
+    { id: "impact", label: "Impact", count: lensCounts.impact, title: "Hoofdoorzaak en geraakte afhankelijke services" },
+  ];
   const activeFilterCount = [
     statusFilter,
     monitoringFilter,
@@ -101,67 +121,75 @@ export function TopologyCommandBar({
   ].filter((value) => value !== "all").length;
   return (
     <section className="topology-command-bar" aria-label="Topologieopdrachten">
-      <div className="topology-breadcrumbs" aria-label="Topologiehiërarchie">
-        {!isTopologyRoot(location) && (
-          <button
-            className="ghost compact-button"
-            onClick={() => setLocation((current) => topologyUp(current))}
-          >
-            ← Terug
-          </button>
-        )}
-        <button className="text-button" onClick={() => setLocation(topologyRoot())}>
-          Infrastructuur
-        </button>
-        {selectedDomain && (
-          <>
-            <span>›</span>
+      {/* At the root there is no path to show; the crumb trail appears once you descend. */}
+      {!isTopologyRoot(location) && (
+        <div className="topology-breadcrumbs" aria-label="Topologiehiërarchie">
+          {!isTopologyRoot(location) && (
             <button
-              className="text-button"
-              onClick={() => setLocation(domainLocation(selectedDomain.id))}
+              className="ghost compact-button"
+              onClick={() => setLocation((current) => topologyUp(current))}
             >
-              {selectedDomain.name}
+              ← Terug
             </button>
-          </>
-        )}
-        {selectedApplication && (
-          <>
-            <span>›</span>
-            <span>{selectedApplication.name}</span>
-          </>
-        )}
-      </div>
+          )}
+          <button className="text-button" onClick={() => setLocation(topologyRoot())}>
+            Infrastructuur
+          </button>
+          {selectedDomain && (
+            <>
+              <span>›</span>
+              <button
+                className="text-button"
+                onClick={() => setLocation(domainLocation(selectedDomain.id))}
+              >
+                {selectedDomain.name}
+              </button>
+            </>
+          )}
+          {selectedApplication && (
+            <>
+              <span>›</span>
+              <span>{selectedApplication.name}</span>
+            </>
+          )}
+        </div>
+      )}
       <div className="topology-command-actions">
-        {(["landscape", "dependencies", "impact"] as TopologyMode[])
-          .filter((candidate) => candidate !== "impact" || showImpact)
-          .map((candidate) => (
+        <div className="lens-group" role="group" aria-label="Focuslens">
+          {lenses.filter((lens) => lens.count !== 0 || activeLens === lens.id).map((lens) => (
+            <button
+              key={lens.id}
+              className={`lens ${activeLens === lens.id ? "is-active" : ""}`}
+              aria-pressed={activeLens === lens.id}
+              title={lens.title}
+              onClick={() => chooseLens(lens.id)}
+            >
+              {lens.label}
+              {lens.count !== undefined && <span className="lens-count">{lens.count}</span>}
+            </button>
+          ))}
+        </div>
+        <div className="mode-switch" role="group" aria-label="Weergave">
+          {(["landscape", "dependencies"] as TopologyMode[]).map((candidate) => (
             <button
               key={candidate}
               className={mode === candidate ? "active compact-button" : "ghost compact-button"}
+              aria-pressed={mode === candidate}
               onClick={() => {
                 setMode(candidate);
-                setImpact(candidate === "impact");
+                setImpact(false);
               }}
             >
-              {candidate === "impact"
-                ? "Impact"
-                : modeText(candidate)}
+              {modeText(candidate)}
             </button>
           ))}
+        </div>
         <input
           aria-label="Topologie doorzoeken"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="Topologie doorzoeken"
+          placeholder="Zoeken…"
         />
-        <button
-          className={statusFilter === "problems" ? "compact-button" : "ghost compact-button"}
-          aria-pressed={statusFilter === "problems"}
-          title="Uitgevallen, verminderd en herstellend"
-          onClick={() => setStatusFilter(statusFilter === "problems" ? "all" : "problems")}
-        >
-          Alleen problemen
-        </button>
         <details
           className="filter-popover"
           open={filtersOpen}
@@ -178,15 +206,12 @@ export function TopologyCommandBar({
             <label>Levenscyclus<select aria-label="Topologie filteren op levenscyclus" value={lifecycleFilter} onChange={(event) => setLifecycleFilter(event.target.value)}><option value="all">Alle levenscycli</option>{["active", "missing", "stale", "retired", "ignored"].map((item) => <option key={item} value={item}>{lifecycleText(item)}</option>)}</select></label>
           </div>
         </details>
-        {onFit && <button className="ghost compact-button" onClick={onFit}>Passend</button>}
-        {onArrange && <button className="ghost compact-button" onClick={onArrange}>Schikken</button>}
-        <button className="ghost compact-button" disabled={!onToggleInspector} onClick={onToggleInspector}>{inspectorOpen ? "Details verbergen" : "Details"}</button>
       </div>
       {activeFilters
         .filter((item) => item.value !== "all")
-        .map(({ label, value, clear }) => (
-          <button key={label} className="filter-chip" onClick={clear}>
-            {label}: {value} ×
+        .map(({ label, text, clear }) => (
+          <button key={label} className="filter-chip" onClick={clear} aria-label={`Filter ${label} ${text} wissen`}>
+            {label}: {text} <span aria-hidden="true">×</span>
           </button>
         ))}
     </section>

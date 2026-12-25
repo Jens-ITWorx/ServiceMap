@@ -239,7 +239,9 @@ def check_request_origin(request: Request) -> None:
 
     * ``SERVICEMAP_ALLOWED_HOSTS`` (comma separated, optional): when set,
       requests for any other Host are refused. Loopback is always allowed
-      for the container healthcheck.
+      for the container healthcheck. ``X-Forwarded-Host`` is checked as well
+      but never vouches for the Host itself: a rebinding page can set it. A
+      proxy that rewrites Host therefore needs that name in the list too.
     * A mutating request whose ``Origin`` is not this server, or that a
       browser marks ``Sec-Fetch-Site: cross-site``, is refused. Requests
       without these headers (curl, integrations) are unaffected.
@@ -250,7 +252,7 @@ def check_request_origin(request: Request) -> None:
     forwarded = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
     public_host = _host_name(forwarded or host_header)
     allowed = _csv("SERVICEMAP_ALLOWED_HOSTS")
-    if allowed and public_host not in allowed | _LOOPBACK_HOSTS and _host_name(host_header) not in _LOOPBACK_HOSTS:
+    if allowed and not {public_host, _host_name(host_header)} <= allowed | _LOOPBACK_HOSTS:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Deze host is niet toegestaan")
     if request.method in SAFE_METHODS:
         return

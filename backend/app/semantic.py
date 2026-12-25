@@ -158,7 +158,7 @@ def _application_resolution(
     resolved = [
         item
         for item in members
-        if item.direct_status not in {HealthStatus.UNKNOWN, HealthStatus.UNMONITORED}
+        if item.direct_status not in {HealthStatus.UNKNOWN, HealthStatus.UNMONITORED, HealthStatus.MAINTENANCE}
     ]
     unresolved = len(members) - len(resolved)
     coverage = round((len(resolved) / len(members)) * 100, 1) if members else 0.0
@@ -202,6 +202,13 @@ def _application_resolution(
         "unresolved_components": unresolved,
         "component_coverage_percent": coverage,
     }
+    if members and all(item.direct_status == HealthStatus.MAINTENANCE for item in members):
+        return ApplicationHealthResolution(
+            status=HealthStatus.MAINTENANCE,
+            explanation="Alle componenten zijn in onderhoud. De controles zijn gepauzeerd.",
+            reason_code=HealthResolutionReason.COMPONENT_COVERAGE,
+            **common,
+        )
     if direct_down:
         primary = [
             item
@@ -391,7 +398,7 @@ def build_semantic_topology(
         resolved = [
             item
             for item in members
-            if item.status not in {HealthStatus.UNKNOWN, HealthStatus.UNMONITORED}
+            if item.status not in {HealthStatus.UNKNOWN, HealthStatus.UNMONITORED, HealthStatus.MAINTENANCE}
         ]
         if down:
             status = HealthStatus.DOWN
@@ -399,6 +406,8 @@ def build_semantic_topology(
             status = HealthStatus.DEGRADED
         elif healthy:
             status = HealthStatus.HEALTHY
+        elif members and all(item.status == HealthStatus.MAINTENANCE for item in members):
+            status = HealthStatus.MAINTENANCE
         elif members and all(item.status == HealthStatus.UNMONITORED for item in members):
             status = HealthStatus.UNMONITORED
         else:

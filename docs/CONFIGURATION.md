@@ -26,6 +26,8 @@ Defaults below are the values the Compose files use. When the API runs outside D
 | `SERVICEMAP_RETENTION_DAYS` | `30` | Probe history retention. |
 | `SERVICEMAP_EVENT_RETENTION_DAYS` | `90` | Event journal retention. |
 | `SERVICEMAP_EVIDENCE_RETENTION_DAYS` | `7` | Health evidence retention. |
+| `SERVICEMAP_INCIDENT_RETENTION_DAYS` | `365` | Retention of closed incidents with their timeline. `0` keeps them forever. |
+| `SERVICEMAP_INCIDENT_EVIDENCE_GRACE_SECONDS` | `3600` | How long an incident stays open once nothing observes its root cause any more. After that it closes as "recovery not confirmed". |
 | `SERVICEMAP_MAINTENANCE_INTERVAL_SECONDS` | `3600` | Interval of the retention and cleanup loop. |
 
 Per-service interval, timeout and retry settings in the UI override the global defaults.
@@ -48,8 +50,8 @@ Per-service interval, timeout and retry settings in the UI override the global d
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `SERVICEMAP_BACKUP_INTERVAL_HOURS` | `24` | Interval of verified SQLite backups in `/data/backups`. `0` disables them. |
-| `SERVICEMAP_BACKUP_KEEP` | `14` | Number of backups kept. |
+| `SERVICEMAP_BACKUP_INTERVAL_HOURS` | `24` | Age at which a new verified SQLite backup is written to `/data/backups`. A restart does not add an extra one. `0` disables them. |
+| `SERVICEMAP_BACKUP_KEEP` | `14` | Number of recent backups kept, plus the newest one of each of that many days. |
 
 Backups can also be created and restored from **Instellingen** in the UI.
 
@@ -59,13 +61,15 @@ Backups can also be created and restored from **Instellingen** in the UI.
 | --- | --- | --- |
 | `SERVICEMAP_AUTH_MODE` | `token` | `token`: reads are open, changes need the admin token. `oidc`: bearer JWT with viewer/operator/admin roles. `disabled`: no authentication. |
 | `SERVICEMAP_ADMIN_TOKEN_FILE` | `/data/admin-token` | Admin token file. It is generated on first start; a custom token must be at least 24 characters. |
-| `SERVICEMAP_ALLOWED_HOSTS` | empty | Comma-separated `Host` allow-list against DNS rebinding. Empty accepts any host. |
+| `SERVICEMAP_ALLOWED_HOSTS` | empty | Comma-separated `Host` allow-list against DNS rebinding. Empty accepts any host. `X-Forwarded-Host` is checked too; a proxy that rewrites `Host` needs that internal name in the list as well. |
 | `SERVICEMAP_OIDC_ISSUER` | empty | OIDC issuer URL. |
 | `SERVICEMAP_OIDC_AUDIENCE` | empty | Expected token audience. |
 | `SERVICEMAP_OIDC_ROLE_CLAIMS` | `groups,roles` | Claims that carry roles or groups. |
 | `SERVICEMAP_OIDC_VIEWER_GROUPS` | empty | Groups mapped to the viewer role. |
 | `SERVICEMAP_OIDC_OPERATOR_GROUPS` | empty | Groups mapped to the operator role. |
 | `SERVICEMAP_OIDC_ADMIN_GROUPS` | empty | Groups mapped to the admin role. |
+
+OIDC protects the API only: the web UI has no login page of its own. Put a reverse proxy in front that signs users in and forwards their access token as `Authorization: Bearer`. For a normal installation, use `token`.
 
 OIDC mode fails closed: the API refuses requests until issuer, audience and role mappings are complete. See [architecture](ARCHITECTURE.md#authorization) for the details.
 

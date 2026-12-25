@@ -1,6 +1,7 @@
 import { MarkerType, type Edge } from "@xyflow/react";
 
 import type { Criticality, HealthStatus, SemanticTopology } from "../api";
+import { UNRESOLVED } from "../systemSummary";
 import type { ServiceNode } from "./ServiceNode";
 
 export type SemanticView = "domains" | "applications" | "components";
@@ -11,7 +12,7 @@ export const PROBLEM_STATUSES: ReadonlySet<string> = new Set(["down", "degraded"
 
 export function matchesStatusFilter(status: string, filter: SemanticFilterStatus): boolean {
   if (filter === "all") return true;
-  if (filter === "unresolved") return status === "unknown" || status === "unmonitored";
+  if (filter === "unresolved") return UNRESOLVED.has(status);
   if (filter === "problems") return PROBLEM_STATUSES.has(status);
   return status === filter;
 }
@@ -162,24 +163,53 @@ export function semanticTopologyGraph(
           }));
   const normalizedSearch = search.trim().toLocaleLowerCase();
   const serviceFilter = options.serviceFilter;
-  const visibleNodes = nodes.filter((node) => {
+  // Status lenses count services, so they must also select by service: a
+  // domain or application stays on the map when any of its components
+  // matches, and says how many do. Filtering on the aggregate status instead
+  // would show an empty map for "3 healthy" whenever those three live inside
+  // degraded domains.
+  const componentMatchesStatus = (serviceId: string) => {
+    const component = componentById.get(serviceId);
+    if (!component) return false;
+    const status = statusFilter === "unresolved" ? component.direct_status : component.effective_status;
+    return matchesStatusFilter(status, statusFilter);
+  };
+  const visibleNodes: ServiceNode[] = [];
+  for (const node of nodes) {
     const descendants = node.data.memberIds ?? [node.id];
-    if (serviceFilter && !descendants.some((serviceId) => serviceFilter(serviceId))) return false;
+    if (serviceFilter && !descendants.some((serviceId) => serviceFilter(serviceId))) continue;
     const descendantMatches = descendants.some((serviceId) =>
       componentById
         .get(serviceId)
         ?.name.toLocaleLowerCase()
         .includes(normalizedSearch),
     );
-    return (
-      (!normalizedSearch ||
-        `${node.data.name} ${node.data.explanation ?? ""}`
-          .toLocaleLowerCase()
-          .includes(normalizedSearch) ||
-        descendantMatches) &&
-      matchesStatusFilter(node.data.status, statusFilter)
+    const searchMatches =
+      !normalizedSearch ||
+      `${node.data.name} ${node.data.explanation ?? ""}`.toLocaleLowerCase().includes(normalizedSearch) ||
+      descendantMatches;
+    if (!searchMatches) continue;
+    const memberMatches =
+      statusFilter !== "all"
+        ? componentMatchesStatus
+        : incidentOnly
+          ? (serviceId: string) => {
+              const component = componentById.get(serviceId);
+              return Boolean(component && (component.root_cause || component.affected));
+            }
+          : null;
+    if (!memberMatches) {
+      visibleNodes.push(node);
+      continue;
+    }
+    const matching = descendants.filter(memberMatches).length;
+    if (!matching) continue;
+    visibleNodes.push(
+      view === "components"
+        ? node
+        : { ...node, data: { ...node.data, filterMatch: { matching, total: descendants.length } } },
     );
-  });
+  }
   const nodeIds = new Set(visibleNodes.map((node) => node.id));
   const nodeIdFor = (serviceId: string): string | null => {
     const component = componentById.get(serviceId);

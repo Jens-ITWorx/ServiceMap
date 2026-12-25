@@ -14,6 +14,7 @@ The notifier is deliberately small and idempotent:
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import sqlite3
@@ -24,13 +25,38 @@ from urllib.parse import quote, urlparse
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
-from .models import Criticality, IncidentRecord, IncidentStatus
+from .models import Criticality, IncidentRecord, IncidentResolution, IncidentStatus
 from .store import Store
 
 logger = logging.getLogger("servicemap.alerts")
 
 _SEVERITY_RANK = {Criticality.LOW: 0, Criticality.MEDIUM: 1, Criticality.HIGH: 2, Criticality.CRITICAL: 3}
 _SETTINGS_KEY = "alerts"
+
+
+def _header_text(value: str) -> str:
+    """Encode header text that is not plain ASCII as RFC 2047, which ntfy decodes.
+
+    HTTP headers are ASCII: a service called "Café" made the client raise
+    before anything was sent, and every later notification was lost with it.
+    """
+
+    if value.isascii() and value.isprintable():
+        return value
+    return f"=?UTF-8?B?{base64.b64encode(value.encode('utf-8')).decode('ascii')}?="
+
+
+def _resolved_message(incident: IncidentRecord) -> tuple[str, str]:
+    """Title prefix and text that only claim a recovery that was observed."""
+
+    name = incident.root_service_name
+    if incident.resolution == IncidentResolution.NO_EVIDENCE:
+        return "Gesloten", f"Er is geen actueel bewijs meer over {name}. Herstel is niet bevestigd."
+    if incident.resolution == IncidentResolution.NOT_MONITORED:
+        return "Gesloten", f"{name} wordt niet meer bewaakt. Herstel is niet bevestigd."
+    if incident.resolution == IncidentResolution.MANUAL:
+        return "Gesloten", f"Het incident van {name} is handmatig gesloten."
+    return "Opgelost", f"{name} is hersteld."
 
 
 class AlertSettings(BaseModel):
@@ -64,6 +90,9 @@ class AlertSettingsView(AlertSettings):
     """What the API returns: the access token is never echoed."""
 
     ntfy_token_set: bool = False
+    # Outcome of the most recent delivery, so a broken topic or token is visible.
+    delivery_error: str | None = None
+    last_delivered_at: datetime | None = None
 
 
 class AlertSettingsUpdate(AlertSettings):
@@ -79,7 +108,9 @@ class AlertTestResult(BaseModel):
 class AlertManager:
     def __init__(self, store: Store) -> None:
         self.store = store
-        self._init_schema()
+        self.delivery_error: str | None = None
+        self.last_delivered_at: datetime | None = None
+        store.register_schema(self._init_schema)
 
     def _connect(self) -> sqlite3.Connection:
         return self.store._connect()
@@ -120,7 +151,12 @@ class AlertManager:
 
     def view(self) -> AlertSettingsView:
         raw = self._raw()
-        return AlertSettingsView(**self.settings().model_dump(), ntfy_token_set=bool(raw.get("ntfy_token")))
+        return AlertSettingsView(
+            **self.settings().model_dump(),
+            ntfy_token_set=bool(raw.get("ntfy_token")),
+            delivery_error=self.delivery_error,
+            last_delivered_at=self.last_delivered_at,
+        )
 
     def update(self, update: AlertSettingsUpdate) -> AlertSettingsView:
         raw = self._raw()
@@ -142,16 +178,22 @@ class AlertManager:
     def _send(self, title: str, message: str, *, priority: str, tags: str, click: str | None) -> None:
         settings = self.settings()
         token = self._raw().get("ntfy_token")
-        headers = {"Title": title, "Priority": priority, "Tags": tags}
+        headers = {"Title": _header_text(title), "Priority": priority, "Tags": tags}
         if click:
-            headers["Click"] = click
+            headers["Click"] = quote(click, safe=":/?#[]@!$&'()*+,;=%")
         if token:
             headers["Authorization"] = f"Bearer {token}"
         url = f"{settings.ntfy_server}/{quote(settings.ntfy_topic)}"
-        with httpx.Client(timeout=10.0, trust_env=False, follow_redirects=False) as client:
-            response = client.post(url, content=message.encode("utf-8"), headers=headers)
-        if response.status_code >= 300:
-            raise RuntimeError(f"ntfy antwoordde met HTTP {response.status_code}")
+        try:
+            with httpx.Client(timeout=10.0, trust_env=False, follow_redirects=False) as client:
+                response = client.post(url, content=message.encode("utf-8"), headers=headers)
+            if response.status_code >= 300:
+                raise RuntimeError(f"ntfy antwoordde met HTTP {response.status_code}")
+        except (httpx.HTTPError, httpx.InvalidURL, RuntimeError, ValueError) as exc:
+            self.delivery_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            raise
+        self.delivery_error = None
+        self.last_delivered_at = datetime.now(UTC)
 
     def send_test(self) -> AlertTestResult:
         settings = self.settings()
@@ -165,14 +207,23 @@ class AlertManager:
                 tags="white_check_mark",
                 click=settings.public_url or None,
             )
-        except (httpx.HTTPError, RuntimeError) as exc:
+        except (httpx.HTTPError, httpx.InvalidURL, RuntimeError, ValueError) as exc:
             return AlertTestResult(ok=False, detail=str(exc))
         return AlertTestResult(ok=True, detail=f"Verstuurd naar {settings.ntfy_server}/{settings.ntfy_topic}")
 
-    def _sent(self, incident_id: str) -> set[str]:
+    def _sent(self, incident_ids: list[str]) -> dict[str, set[str]]:
+        """Which notifications went out, read once for the whole cycle."""
+
+        sent: dict[str, set[str]] = {incident_id: set() for incident_id in incident_ids}
         with self._connect() as db:
-            rows = db.execute("SELECT kind FROM alert_log WHERE incident_id = ?", (incident_id,)).fetchall()
-        return {row["kind"] for row in rows}
+            for start in range(0, len(incident_ids), 500):
+                chunk = incident_ids[start:start + 500]
+                marks = ",".join("?" * len(chunk))
+                for row in db.execute(
+                    f"SELECT incident_id, kind FROM alert_log WHERE incident_id IN ({marks})", chunk
+                ).fetchall():
+                    sent[row["incident_id"]].add(row["kind"])
+        return sent
 
     def _mark(self, incident_id: str, kind: str, at: datetime) -> None:
         with self._connect() as db:
@@ -191,10 +242,11 @@ class AlertManager:
 
         settings = self.settings()
         due: list[tuple[IncidentRecord, str]] = []
+        sent_by_incident = self._sent([incident.id for incident in incidents])
         for incident in incidents:
             if _SEVERITY_RANK[incident.severity] < _SEVERITY_RANK[settings.min_severity]:
                 continue
-            sent = self._sent(incident.id)
+            sent = sent_by_incident[incident.id]
             if incident.status == IncidentStatus.RESOLVED:
                 if settings.notify_resolved and "opened" in sent and "resolved" not in sent:
                     due.append((incident, "resolved"))
@@ -221,8 +273,8 @@ class AlertManager:
         for incident, kind in self.plan(incidents, now):
             critical = incident.severity in {Criticality.HIGH, Criticality.CRITICAL}
             if kind == "resolved":
-                title = f"Opgelost: {incident.title}"
-                message = f"{incident.root_service_name} is hersteld."
+                prefix, message = _resolved_message(incident)
+                title = f"{prefix}: {incident.title}"
                 priority, tags = "default", "white_check_mark"
             else:
                 reminder = kind.startswith("reminder")
@@ -235,7 +287,7 @@ class AlertManager:
                 priority, tags = ("urgent" if critical else "high"), "rotating_light"
             try:
                 self._send(title, message, priority=priority, tags=tags, click=self._link(settings, incident))
-            except (httpx.HTTPError, RuntimeError):
+            except Exception:
                 logger.exception("Sending the %s notification for incident %s failed", kind, incident.id)
                 continue
             self._mark(incident.id, kind, now)

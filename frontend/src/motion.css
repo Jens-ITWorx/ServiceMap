@@ -1,0 +1,82 @@
+/* Keep the same timing on cards, SVG paths and the interaction stroke.
+   Edit mode drops layout-motion so the pointer stays attached while dragging. */
+.motion-on .flow-host .react-flow__node.service-node {
+  transition: opacity .16s ease, box-shadow .22s ease, border-color .18s ease, background-color .18s ease;
+}
+.motion-on .flow-host .react-flow__node.service-node.layout-motion:not(.dragging) {
+  transition: transform .32s cubic-bezier(.2,.7,.2,1), opacity .16s ease,
+              box-shadow .22s ease, border-color .18s ease, background-color .18s ease;
+}
+.motion-on .flow-host .react-flow__edge.layout-motion .living-edge path {
+  transition: d .32s cubic-bezier(.2,.7,.2,1), stroke .18s ease, stroke-width .18s ease, opacity .16s ease;
+}
+.flow-host .react-flow__node.is-muted:not(:hover, :focus-visible) { opacity: .46; }
+.flow-host .react-flow__node.is-focal {
+  box-shadow: 0 0 0 2px var(--accent), 0 8px 26px rgb(0 0 0 / 24%);
+}
+.flow-host .react-flow__node.is-connected {
+  outline: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 3px;
+}
+.flow-host .react-flow__node.is-connected:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.flow-host .react-flow__edge .living-edge-path.is-highlighted {
+  stroke: var(--accent);
+  stroke-width: 2.4;
+}
+.flow-host .react-flow__edge.edge-down .living-edge-path.has-signal { stroke: var(--bad); }
+.flow-host .react-flow__edge.edge-degraded .living-edge-path.has-signal { stroke: var(--warn); }
+
+/* The next hop starts as the previous pulse reaches its consumer. */
+.motion-on .flow-host .react-flow__edge .living-edge .living-edge-pulse {
+  pointer-events: none;
+  animation: sm-propagate 3.6s linear infinite both;
+}
+@keyframes sm-propagate {
+  from { stroke-dashoffset: 5; stroke-opacity: 0; }
+  1% { stroke-opacity: 1; }
+  6% { stroke-opacity: 1; }
+  7%, to { stroke-dashoffset: -95; stroke-opacity: 0; }
+}
+
+.flow-host .node-change {
+  position: absolute;
+  inset: -2px;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--signal, var(--unknown));
+  pointer-events: none;
+  opacity: 0;
+}
+.node-change.signal-down { --signal: var(--bad); }
+.node-change.signal-degraded { --signal: var(--warn); }
+.node-change.signal-healthy, .node-change.signal-recovering { --signal: var(--ok); }
+.node-change.signal-maintenance { --signal: var(--maint); }
+.motion-on .flow-host .node-change { animation: sm-status-ring 1.35s ease-out both; }
+.motion-on .flow-host .node-change.is-recovery { animation-name: sm-recovery; }
+@keyframes sm-status-ring {
+  from { opacity: 0; }
+  15% { opacity: .9; }
+  to { opacity: 0; transform: scale(1.045, 1.1); }
+}
+@keyframes sm-recovery {
+  from { opacity: 0; transform: scale(1.04, 1.1); }
+  28% { opacity: .86; transform: none; background: color-mix(in srgb, var(--ok) 10%, transparent); }
+  to { opacity: 0; }
+}
+
+.motion-off *, .motion-off *::before, .motion-off *::after {
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+.menu-toggle.motion-preference {
+  padding: 6px 10px;
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+}
+.menu-toggle.motion-preference select {
+  margin-left: auto;
+  width: auto;
+  min-width: 0;
+  font: inherit;
+}

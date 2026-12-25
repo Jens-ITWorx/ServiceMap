@@ -13,7 +13,7 @@ Map how services depend on each other and use health evidence to trace an incide
 - Probe HTTP(S), TCP, DNS and TLS certificate expiry with configurable thresholds and retries.
 - Navigate Domain → Application → Component with search, filters, focus and blast-radius views.
 - Inspect provider, confidence, scope, freshness and conflicts behind each health decision.
-- Review Docker discovery and optional AppOps enrichment before importing canonical topology.
+- Review Docker discovery and optional AppOps enrichment before importing canonical topology. A service follows its container when a release renames it.
 - Track incident acknowledgement, resolution, availability, maintenance and retained event history.
 - Compare canonical topology snapshots and retain relationship provenance.
 - Use SSE updates and deterministic ELK topology layout with reduced-motion support.
@@ -62,7 +62,7 @@ If a component stays unmonitored or unknown, check its probe configuration, reac
 
 ## Security and health semantics
 
-Protect the UI/API with network restrictions or tested OIDC configuration. The Unraid Compose deployment uses token authentication for changes by default. Restrict network access to trusted users. OIDC supports viewer/operator/admin roles when its issuer, audience and groups are provisioned. Discovery uses deployment-configured targets, not arbitrary browser-supplied targets.
+Protect the UI/API with network restrictions or tested OIDC configuration. The Unraid Compose deployment uses token authentication for changes by default. Restrict network access to trusted users. OIDC for the API supports viewer/operator/admin roles behind a proxy that signs users in, when its issuer, audience and groups are provisioned. Discovery uses deployment-configured targets, not arbitrary browser-supplied targets.
 
 Health distinguishes **unmonitored, unknown, healthy, degraded, down, recovering and maintenance**. A runtime observation is not automatically a successful endpoint probe. Application-scoped AppOps evidence does not silently establish component health. Expired evidence and ambiguous relationships remain visible instead of inventing certainty.
 
@@ -88,4 +88,4 @@ Vite proxies the API to port 8000. Validate changes with `python -m pytest`, `np
 
 This is the curated public source edition of ServiceMap 1.6.6. Reviewed updates flow from the private canonical repository after merges to `main`; private history, production evidence and internal CI/deployment workflows are excluded. Deployment examples use generic addresses and must be configured for your environment.
 
-No project-wide license is included. Public source visibility does not grant reuse or redistribution rights; obtain the owner's terms and review third-party dependencies before redistribution.
+ServiceMap is released under the [MIT License](LICENSE). Third-party dependencies keep their own licenses.

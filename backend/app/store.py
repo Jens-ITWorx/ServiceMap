@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from .models import (
     HealthStatus,
     IncidentEvent,
     IncidentRecord,
+    IncidentResolution,
     IncidentStatus,
     MonitoringState,
     ProbeResult,
@@ -58,6 +60,31 @@ def _iso(value: datetime | None) -> str | None:
 VOLATILE_EVIDENCE_METADATA = frozenset({"probe_id", "latency_ms", "trigger"})
 
 
+STATUS_LABELS = {
+    HealthStatus.UNKNOWN: "onbekend",
+    HealthStatus.UNMONITORED: "niet bewaakt",
+    HealthStatus.HEALTHY: "gezond",
+    HealthStatus.DEGRADED: "verminderd",
+    HealthStatus.DOWN: "uitgevallen",
+    HealthStatus.RECOVERING: "herstellend",
+    HealthStatus.MAINTENANCE: "onderhoud",
+}
+
+
+def probe_evidence_ttl(interval_seconds: int | None) -> timedelta:
+    """Two of the service's own probe intervals, so one late round is no gap.
+
+    A TTL from the global interval let the evidence of a slower service expire
+    between two probes: it turned unknown and its open incident closed.
+    """
+
+    try:
+        default = int(os.getenv("SERVICEMAP_PROBE_INTERVAL", "60"))
+    except ValueError:
+        default = 60
+    return timedelta(seconds=max(60, int(interval_seconds or default) * 2))
+
+
 def _stable_metadata(metadata: dict[str, object]) -> dict[str, object]:
     return {key: value for key, value in metadata.items() if key not in VOLATILE_EVIDENCE_METADATA}
 
@@ -73,7 +100,23 @@ class Store:
         raw_path = db_path or os.getenv("SERVICEMAP_DB", "data/servicemap.db")
         self.path = Path(raw_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Schema owners that share this database (discovery, alerts) register
+        # here, so a restored older backup is upgraded completely.
+        self._schema_initializers: list[Callable[[], None]] = []
         self._init_schema()
+
+    def register_schema(self, initializer: Callable[[], None]) -> None:
+        """Create a component's tables now and again after every restore."""
+
+        initializer()
+        self._schema_initializers.append(initializer)
+
+    def migrate(self) -> None:
+        """Bring the current database file up to this release's schema."""
+
+        self._init_schema()
+        for initializer in self._schema_initializers:
+            initializer()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=5.0)
@@ -203,7 +246,8 @@ class Store:
                     root_cause_reason TEXT NOT NULL,
                     affected_service_ids TEXT NOT NULL DEFAULT '[]',
                     severity TEXT NOT NULL DEFAULT 'medium',
-                    latest_update_at TEXT NOT NULL
+                    latest_update_at TEXT NOT NULL,
+                    resolution TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status, latest_update_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_incidents_root ON incidents(root_service_id, started_at DESC);
@@ -253,6 +297,13 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_health_evidence_link_service
                     ON health_evidence_service_links(service_id, evidence_id);
+
+                CREATE TABLE IF NOT EXISTS service_containers (
+                    service_id TEXT PRIMARY KEY,
+                    container_name TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(service_id) REFERENCES services(id) ON DELETE CASCADE
+                );
 
                 CREATE TABLE IF NOT EXISTS provider_status (
                     provider TEXT PRIMARY KEY,
@@ -355,6 +406,10 @@ class Store:
               AND EXISTS (SELECT 1 FROM probe_results existing WHERE existing.service_id = services.id)
             """
         )
+
+        incident_columns = {row["name"] for row in db.execute("PRAGMA table_info(incidents)").fetchall()}
+        if "resolution" not in incident_columns:
+            db.execute("ALTER TABLE incidents ADD COLUMN resolution TEXT")
 
         demo_columns = {row["name"] for row in db.execute("PRAGMA table_info(demo_sessions)").fetchall()}
         for name in ("snapshot_events", "snapshot_incidents", "snapshot_discovery", "snapshot_health_evidence"):
@@ -627,6 +682,7 @@ class Store:
             affected_service_names=[services[item].name for item in affected_ids if item in services],
             severity=row["severity"],
             latest_update_at=datetime.fromisoformat(row["latest_update_at"]),
+            resolution=row["resolution"],
         )
 
     @staticmethod
@@ -772,8 +828,8 @@ class Store:
         service = Service(id=str(uuid4()), created_at=now, updated_at=now, **payload.model_dump())
         with self._connect() as db:
             self._insert_service(db, service)
-            self._insert_event_db(db, "topology.changed", None, None, None, None, f"Service {service.name} created", {})
-        event_bus.publish({"event_type": "topology.changed", "message": f"Service {service.name} created"})
+            self._insert_event_db(db, "topology.changed", None, None, None, None, f"Service {service.name} aangemaakt", {})
+        event_bus.publish({"event_type": "topology.changed", "message": f"Service {service.name} aangemaakt"})
         return service
 
     def update_service(self, service_id: str, payload: ServiceUpdate) -> Service | None:
@@ -794,9 +850,70 @@ class Store:
         )
         with self._connect() as db:
             self._upsert_service(db, updated)
-            self._insert_event_db(db, "topology.changed", service_id, None, None, None, f"Service {updated.name} updated", {})
+            self._insert_event_db(db, "topology.changed", service_id, None, None, None, f"Service {updated.name} bijgewerkt", {})
         event_bus.publish({"event_type": "topology.changed", "service_id": service_id, "message": "Service bijgewerkt"})
         return updated
+
+    def container_names(self) -> dict[str, str]:
+        """The last container name seen for each service bound to Docker."""
+
+        with self._connect() as db:
+            rows = db.execute("SELECT service_id, container_name FROM service_containers").fetchall()
+        return {row["service_id"]: row["container_name"] for row in rows}
+
+    def remember_container_names(self, names: dict[str, str]) -> None:
+        if not names:
+            return
+        now = _now().isoformat()
+        with self._connect() as db:
+            # Selecting from services skips one that was deleted in the meantime.
+            db.executemany(
+                """
+                INSERT INTO service_containers (service_id, container_name, updated_at)
+                SELECT id, ?, ? FROM services WHERE id = ?
+                ON CONFLICT(service_id) DO UPDATE SET
+                    container_name = excluded.container_name, updated_at = excluded.updated_at
+                """,
+                [(name, now, service_id) for service_id, name in names.items()],
+            )
+
+    def move_service_to_container(
+        self, service_id: str, *, old_ref: str, new_ref: str, compose_project: str | None, container_name: str
+    ) -> bool:
+        """Rebind a service, unless someone changed its source in the meantime.
+
+        Only the binding is written, so a simultaneous edit of other fields in
+        the interface is never overwritten.
+        """
+
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT name FROM services WHERE id = ? AND source_ref = ?", (service_id, old_ref)
+            ).fetchone()
+            changed = db.execute(
+                """
+                UPDATE services SET source_ref = ?, compose_project = ?, updated_at = ?
+                WHERE id = ? AND source_ref = ?
+                  AND NOT EXISTS (SELECT 1 FROM services WHERE source_ref = ?)
+                """,
+                (new_ref, compose_project, _now().isoformat(), service_id, old_ref, new_ref),
+            ).rowcount
+            if row is None or not changed:
+                return False
+            # What Docker said about the previous container no longer applies.
+            db.execute(
+                """
+                UPDATE health_evidence SET active = 0
+                WHERE service_id = ? AND provider = ? AND provider_ref = ? AND active = 1
+                """,
+                (service_id, EvidenceProvider.DOCKER.value, old_ref),
+            )
+            message = f"{row['name']} volgt nu container {container_name}"
+            self._insert_event_db(
+                db, "topology.changed", service_id, None, None, None, message, {"old_ref": old_ref, "new_ref": new_ref}
+            )
+        event_bus.publish({"event_type": "topology.changed", "service_id": service_id, "message": message})
+        return True
 
     def delete_service(self, service_id: str) -> bool:
         with self._connect() as db:
@@ -823,7 +940,7 @@ class Store:
                         "UPDATE incidents SET affected_service_ids = ? WHERE id = ?",
                         (json.dumps([value for value in affected if value != service_id]), incident["id"]),
                     )
-            self._insert_event_db(db, "topology.changed", service_id, None, None, None, f"Service {row['name']} deleted", {})
+            self._insert_event_db(db, "topology.changed", service_id, None, None, None, f"Service {row['name']} verwijderd", {})
         event_bus.publish({"event_type": "topology.changed", "service_id": service_id, "message": "Service verwijderd"})
         return True
 
@@ -934,6 +1051,7 @@ class Store:
         evidence: HealthEvidence,
         *,
         service_ids: list[str] | None = None,
+        renew_below: float = 0.5,
     ) -> HealthEvidence:
         """Store a current provider claim and retain superseded provenance.
 
@@ -978,12 +1096,12 @@ class Store:
                 if (
                     not materially_changed
                     and prior["service_id"] == evidence.service_id
-                    and prior_valid_until - _now() > ttl / 2
+                    and prior_valid_until - _now() > ttl * renew_below
                 ):
                     # Unchanged and comfortably fresh: skip the timestamp-only
-                    # rewrite. It is renewed once less than half the TTL is
-                    # left, so the claim never goes stale, with about half
-                    # the writes of renewing on every observation cycle.
+                    # rewrite. It is renewed once less than `renew_below` of
+                    # the TTL is left, so the claim never goes stale, with about
+                    # half the writes of renewing on every observation cycle.
                     saved = self._row_to_health_evidence(prior)
                     for service_id in links:
                         db.execute(
@@ -1490,7 +1608,9 @@ class Store:
         )
         return updated
 
-    def save_probe(self, probe: ProbeResult) -> ProbeResult:
+    def save_probe(self, probe: ProbeResult, *, sync: bool = True) -> ProbeResult:
+        """Store a result. ``sync=False`` lets a batch reconcile incidents once."""
+
         events: list[dict[str, Any]] = []
         with self._connect() as db:
             row = db.execute("SELECT * FROM services WHERE id = ?", (probe.service_id,)).fetchone()
@@ -1523,7 +1643,7 @@ class Store:
                     "service_id": probe.service_id,
                     "from_status": previous.value,
                     "to_status": next_state.value,
-                    "message": f"Service gewijzigd van {previous.value} to {next_state.value}",
+                    "message": f"Service gewijzigd van {STATUS_LABELS[previous]} naar {STATUS_LABELS[next_state]}",
                     "metadata": {"trigger": probe.trigger, "probe_id": probe.id},
                 }
                 self._insert_event_db(
@@ -1602,15 +1722,16 @@ class Store:
                 scope=EvidenceScope.COMPONENT,
                 confidence=1.0,
                 observed_at=probe.checked_at,
-                valid_until=probe.checked_at + timedelta(seconds=max(60, int(os.getenv("SERVICEMAP_PROBE_INTERVAL", "60")) * 2)),
+                valid_until=probe.checked_at + probe_evidence_ttl(row["interval_seconds"]),
                 received_at=_now(),
                 summary=probe.detail,
                 metadata={"probe_id": probe.id, "trigger": probe.trigger, "raw_status": probe.status.value, "latency_ms": probe.latency_ms, **probe.metadata},
             )
         )
-        from .incidents import sync_incidents
+        if sync:
+            from .incidents import sync_incidents
 
-        sync_incidents(self)
+            sync_incidents(self)
         return probe
 
     def latest_probe(self, service_id: str) -> ProbeResult | None:
@@ -1622,32 +1743,21 @@ class Store:
         return self._row_to_probe(row) if row else None
 
     def latest_probes(self, service_ids: list[str] | None = None) -> dict[str, ProbeResult]:
+        # Driven from services, so the index gives one lookup per service.
+        # Driving it from probe_results walked the complete probe history.
+        scope = f"WHERE s.id IN ({','.join('?' for _ in service_ids)})" if service_ids else ""
         with self._connect() as db:
-            if service_ids:
-                placeholders = ",".join("?" for _ in service_ids)
-                rows = db.execute(
-                    f"""
-                    SELECT p.* FROM probe_results p
-                    WHERE p.service_id IN ({placeholders})
-                      AND p.rowid = (
-                        SELECT candidate.rowid FROM probe_results candidate
-                        WHERE candidate.service_id = p.service_id
-                        ORDER BY candidate.checked_at DESC, candidate.rowid DESC LIMIT 1
-                      )
-                    """,
-                    service_ids,
-                ).fetchall()
-            else:
-                rows = db.execute(
-                    """
-                    SELECT p.* FROM probe_results p
-                    WHERE p.rowid = (
-                        SELECT candidate.rowid FROM probe_results candidate
-                        WHERE candidate.service_id = p.service_id
-                        ORDER BY candidate.checked_at DESC, candidate.rowid DESC LIMIT 1
-                    )
-                    """
-                ).fetchall()
+            rows = db.execute(
+                f"""
+                SELECT p.* FROM services s CROSS JOIN probe_results p ON p.rowid = (
+                    SELECT candidate.rowid FROM probe_results candidate
+                    WHERE candidate.service_id = s.id
+                    ORDER BY candidate.checked_at DESC, candidate.rowid DESC LIMIT 1
+                )
+                {scope}
+                """,
+                service_ids or [],
+            ).fetchall()
         return {row["service_id"]: self._row_to_probe(row) for row in rows}
 
     def probe_history(self, service_id: str, limit: int = 50) -> list[ProbeResult]:
@@ -1996,8 +2106,8 @@ class Store:
             )
         for raw in incidents:
             db.execute(
-                "INSERT INTO incidents (id, status, root_service_id, started_at, detected_at, acknowledged_at, resolved_at, title, root_cause_reason, affected_service_ids, severity, latest_update_at) VALUES (:id, :status, :root_service_id, :started_at, :detected_at, :acknowledged_at, :resolved_at, :title, :root_cause_reason, :affected_service_ids, :severity, :latest_update_at)",
-                raw,
+                "INSERT INTO incidents (id, status, root_service_id, started_at, detected_at, acknowledged_at, resolved_at, title, root_cause_reason, affected_service_ids, severity, latest_update_at, resolution) VALUES (:id, :status, :root_service_id, :started_at, :detected_at, :acknowledged_at, :resolved_at, :title, :root_cause_reason, :affected_service_ids, :severity, :latest_update_at, :resolution)",
+                {"resolution": None, **raw},
             )
         for raw in events:
             db.execute(
@@ -2159,21 +2269,59 @@ class Store:
         return True
 
     def list_incidents(
-        self, active_only: bool = False, limit: int = 100, *, services: dict[str, Service] | None = None
+        self,
+        active_only: bool = False,
+        limit: int = 100,
+        *,
+        services: dict[str, Service] | None = None,
+        before: datetime | None = None,
     ) -> list[IncidentRecord]:
+        """Newest first. ``limit`` bounds the closed incidents only.
+
+        Active incidents are always complete: reconciliation reads them to
+        decide whether a root already has one, so a capped list made a large
+        outage open the same incident again on every cycle. ``before`` pages
+        through older closed incidents and leaves the active ones out.
+        """
+
+        cursor = before.astimezone(UTC).isoformat() if before else None
         with self._connect() as db:
-            query = "SELECT * FROM incidents"
-            params: tuple[Any, ...] = ()
-            if active_only:
-                query += " WHERE status != 'resolved'"
-            query += " ORDER BY detected_at DESC LIMIT ?"
-            params += (limit,)
-            rows = db.execute(query, params).fetchall()
+            rows = [] if cursor else db.execute(
+                "SELECT * FROM incidents WHERE status != 'resolved' ORDER BY detected_at DESC"
+            ).fetchall()
+            if not active_only:
+                rows += db.execute(
+                    "SELECT * FROM incidents WHERE status = 'resolved' AND (? IS NULL OR detected_at < ?) "
+                    "ORDER BY detected_at DESC LIMIT ?",
+                    (cursor, cursor, limit),
+                ).fetchall()
+                rows.sort(key=lambda row: row["detected_at"], reverse=True)
         if not rows:
             return []
         if services is None:
             services = {service.id: service for service in self.list_services()}
         return [self._row_to_incident(row, services) for row in rows]
+
+    def incident_count(self) -> int:
+        with self._connect() as db:
+            return int(db.execute("SELECT COUNT(*) FROM incidents").fetchone()[0])
+
+    def prune_incidents(self, retention_days: int) -> int:
+        """Delete closed incidents, their timeline and alert log after the retention."""
+
+        if retention_days <= 0:
+            return 0
+        cutoff = ((_now() - timedelta(days=retention_days)).isoformat(),)
+        expired = "SELECT id FROM incidents WHERE status = 'resolved' AND resolved_at < ?"
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM demo_sessions WHERE id=1").fetchone():
+                return 0
+            db.execute(f"DELETE FROM events WHERE incident_id IN ({expired})", cutoff)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='alert_log'").fetchone():
+                db.execute(f"DELETE FROM alert_log WHERE incident_id IN ({expired})", cutoff)
+            deleted = db.execute("DELETE FROM incidents WHERE status = 'resolved' AND resolved_at < ?", cutoff)
+        return deleted.rowcount
 
     def get_incident(self, incident_id: str) -> IncidentRecord | None:
         services = {service.id: service for service in self.list_services()}
@@ -2194,13 +2342,14 @@ class Store:
             db.execute(
                 """
                 INSERT INTO incidents (id, status, root_service_id, started_at, detected_at, acknowledged_at, resolved_at,
-                    title, root_cause_reason, affected_service_ids, severity, latest_update_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    title, root_cause_reason, affected_service_ids, severity, latest_update_at, resolution)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET status=excluded.status, acknowledged_at=excluded.acknowledged_at,
                     resolved_at=excluded.resolved_at, title=excluded.title, root_cause_reason=excluded.root_cause_reason,
-                    affected_service_ids=excluded.affected_service_ids, severity=excluded.severity, latest_update_at=excluded.latest_update_at
+                    affected_service_ids=excluded.affected_service_ids, severity=excluded.severity, latest_update_at=excluded.latest_update_at,
+                    resolution=excluded.resolution
                 """,
-                (incident.id, incident.status.value, incident.root_service_id, incident.started_at.isoformat(), incident.detected_at.isoformat(), _iso(incident.acknowledged_at), _iso(incident.resolved_at), incident.title, incident.root_cause_reason, json.dumps(incident.affected_service_ids), incident.severity.value, incident.latest_update_at.isoformat()),
+                (incident.id, incident.status.value, incident.root_service_id, incident.started_at.isoformat(), incident.detected_at.isoformat(), _iso(incident.acknowledged_at), _iso(incident.resolved_at), incident.title, incident.root_cause_reason, json.dumps(incident.affected_service_ids), incident.severity.value, incident.latest_update_at.isoformat(), incident.resolution.value if incident.resolution else None),
             )
         return incident
 
@@ -2225,7 +2374,12 @@ class Store:
             return incident
         now = _now()
         updated = incident.model_copy(
-            update={"status": IncidentStatus.RESOLVED, "resolved_at": now, "latest_update_at": now}
+            update={
+                "status": IncidentStatus.RESOLVED,
+                "resolved_at": now,
+                "latest_update_at": now,
+                "resolution": IncidentResolution.MANUAL,
+            }
         )
         self.upsert_incident(updated)
         self.append_incident_event(

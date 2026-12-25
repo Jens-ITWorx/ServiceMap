@@ -86,7 +86,7 @@ def test_retry_latency_reports_final_attempt_not_backoff(
     assert calls == 2
     assert result.status == HealthStatus.HEALTHY
     assert result.latency_ms == pytest.approx(20.0)
-    assert result.detail == "HTTP 200 after 2 attempts"
+    assert result.detail == "HTTP 200 na 2 pogingen"
 
 
 def test_tcp_probe_success_and_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,7 +104,7 @@ def test_tcp_probe_success_and_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(probes.asyncio, "open_connection", fake_open_connection)
     status, detail = asyncio.run(probes._probe_once(_tcp_service(), 1.0))
     assert status == HealthStatus.HEALTHY
-    assert detail == "TCP tcp.local:5432 reachable"
+    assert detail == "TCP tcp.local:5432 bereikbaar"
 
     async def failing_open_connection(host: str | None, port: int | None) -> tuple[object, FakeWriter]:
         raise ConnectionRefusedError("refused")

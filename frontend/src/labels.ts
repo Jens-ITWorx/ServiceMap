@@ -124,6 +124,25 @@ export function formatTime(value: string | Date): string {
   return new Date(value).toLocaleTimeString(LOCALE, { timeZone: TIME_ZONE, hour: "2-digit", minute: "2-digit" });
 }
 
+/** "vandaag 21:19", "gisteren 21:19" or "19 nov. 21:19": for lists, where seconds are noise. */
+export function formatMoment(value: string | Date, now: Date = new Date()): string {
+  const date = new Date(value);
+  const time = formatTime(date);
+  const key = dayKey(date);
+  if (key === dayKey(now)) return `vandaag ${time}`;
+  // Calendar arithmetic on the Brussels day key, so a DST change cannot skip a day.
+  const yesterday = new Date(`${dayKey(now)}T12:00:00Z`);
+  yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+  if (key === yesterday.toISOString().slice(0, 10)) return `gisteren ${time}`;
+  const day = date.toLocaleDateString(LOCALE, {
+    timeZone: TIME_ZONE,
+    day: "numeric",
+    month: "short",
+    ...(key.slice(0, 4) === dayKey(now).slice(0, 4) ? {} : { year: "numeric" }),
+  });
+  return `${day} ${time}`;
+}
+
 /** "donderdag 19 november 2026" in Brussels time. */
 export function formatDay(value: string | Date): string {
   return new Date(value).toLocaleDateString(LOCALE, {
@@ -146,3 +165,47 @@ export function dayKey(value: string | Date): string {
 export function formatNumber(value: number, digits = 0): string {
   return value.toLocaleString(LOCALE, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
+
+const INCIDENT_STATUS_LABELS: Record<string, string> = {
+  open: "Open",
+  acknowledged: "Bevestigd",
+  resolved: "Opgelost",
+};
+
+export const incidentStatusText = (value: string, resolution?: string | null): string =>
+  value === "resolved" && (resolution === "no_evidence" || resolution === "not_monitored")
+    ? "Gesloten, herstel niet bevestigd"
+    : INCIDENT_STATUS_LABELS[value] ?? value;
+
+/** Dutch count noun: "1 item", "3 items". */
+export const itemCount = (count: number): string => `${count} ${count === 1 ? "item" : "items"}`;
+
+/* Inspector vocabulary: the API speaks in enums; operators read sentences. */
+export const EVIDENCE_PROVIDER_LABELS: Record<string, string> = {
+  active_probe: "Actieve controle",
+  docker: "Docker",
+  appops: "AppOps",
+  runtime: "Runtime-waarneming",
+  manual: "Handmatige melding",
+};
+export const evidenceProviderText = (value: string | null | undefined): string =>
+  value ? EVIDENCE_PROVIDER_LABELS[value] ?? value.replaceAll("_", " ") : "Geen bron";
+
+export const REACHABILITY_LABELS: Record<string, string> = {
+  verified: "Geverifieerd bereikbaar",
+  reachable: "Bereikbaar",
+  unverified: "Niet geverifieerd",
+  internal_only: "Alleen intern",
+  not_configured: "Niet ingesteld",
+};
+export const CONFIDENCE_LABELS: Record<string, string> = {
+  confirmed: "bevestigd",
+  high: "hoge zekerheid",
+  medium: "gemiddelde zekerheid",
+  low: "lage zekerheid",
+};
+export const FRESHNESS_LABELS: Record<string, string> = {
+  fresh: "actueel",
+  stale: "verouderd",
+  expired: "verlopen",
+};

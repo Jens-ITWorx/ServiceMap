@@ -214,11 +214,11 @@ def test_observation_refresh_renews_evidence_without_duplicates_and_uses_bounded
     evidence = store.health_evidence_for_service(service.id)
     active = [item for item in evidence if item.active]
     assert first.docker_observations == second.docker_observations == 1
-    assert observation_ttl(60) == timedelta(seconds=180)
+    assert observation_ttl(60) == timedelta(seconds=300)
     assert len(active) == 2
-    assert all(item.valid_until - item.observed_at == timedelta(seconds=180) for item in active)
+    assert all(item.valid_until - item.observed_at == timedelta(seconds=300) for item in active)
     assert all(freshness_for(item, now=current["value"]).value == "fresh" for item in active)
-    assert store.provider_statuses()[0].valid_until - store.provider_statuses()[0].observed_at == timedelta(seconds=180)
+    assert store.provider_statuses()[0].valid_until - store.provider_statuses()[0].observed_at == timedelta(seconds=300)
     assert events == []
 
 

@@ -114,6 +114,15 @@ def test_inventory_compression_preserves_read_contract(tmp_path: Path) -> None:
     assert [row["service"] for row in compressed.json()] == [row["service"] for row in plain.json()]
 
 
+def test_compression_covers_bundles_but_never_event_streams() -> None:
+    assert main_module._compressible("/api/v1/services")
+    assert main_module._compressible("/assets/index-abc123.js")
+    assert main_module._compressible("/assets/index-abc123.css")
+    assert not main_module._compressible("/api/v1/events")
+    assert not main_module._compressible("/assets/logo.png")
+    assert not main_module._compressible("/index.html")
+
+
 def test_config_import_endpoint_loads_validated_graph(tmp_path: Path) -> None:
     main_module.store = Store(str(tmp_path / "servicemap.db"))
     client = TestClient(main_module.app)

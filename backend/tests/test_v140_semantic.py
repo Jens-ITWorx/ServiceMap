@@ -43,6 +43,18 @@ def _snapshot(service: Service, direct: HealthStatus, effective: HealthStatus | 
     )
 
 
+def test_maintenance_is_not_health_evidence_at_any_level() -> None:
+    service = _service("db", "Database")
+    service.maintenance_enabled = True
+    topology = build_semantic_topology([_snapshot(service, HealthStatus.MAINTENANCE)], [])
+    app, = topology.applications
+    domain, = topology.domains
+    assert app.status == domain.status == HealthStatus.MAINTENANCE
+    assert app.resolved_components == domain.resolved_application_count == 0
+    assert app.unresolved_components == domain.unresolved_application_count == 1
+    assert app.component_coverage_percent == domain.application_coverage_percent == 0
+
+
 def test_semantic_topology_keeps_singletons_as_distinct_applications() -> None:
     snapshots = [
         _snapshot(_service("one", "One", category="application"), HealthStatus.HEALTHY),

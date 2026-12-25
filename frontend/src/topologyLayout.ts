@@ -15,8 +15,8 @@ type ElkRoutedEdge = {
 };
 
 /** Must match the node card size in styles.css (.service-node-body). */
-export const NODE_WIDTH = 236;
-export const NODE_HEIGHT = 128;
+export const NODE_WIDTH = 244;
+export const NODE_HEIGHT = 122;
 
 let elk: Promise<ElkInstance> | null = null;
 /** Bounded LRU: every distinct filter/scope combination used to stay forever. */
@@ -67,23 +67,34 @@ export function topologyStructureKey(nodes: Node[], edges: Edge[]): string {
 export async function arrangeTopology(
   nodes: Node[],
   edges: Edge[],
+  vertical = false,
 ): Promise<TopologyLayout> {
-  const key = topologyStructureKey(nodes, edges);
+  const key = (vertical ? "vertical:" : "horizontal:") + topologyStructureKey(nodes, edges);
   const cached = cache.get(key);
   if (cached) {
     remember(key, cached);
     return cached;
   }
+  // A single card or a single dependency needs no general graph solver.
+  if (nodes.length === 1 && !edges.length || !vertical && nodes.length === 2 && edges.length === 1 &&
+      edges[0].source !== edges[0].target && nodes.every(n => [edges[0].source, edges[0].target].includes(n.id))) {
+    const positions = Object.fromEntries(nodes.map(n => [n.id, {
+      x: n.id === edges[0]?.target ? 42 + NODE_WIDTH + 110 : 42, y: 42,
+    }]));
+    const result = { positions, routes: {} };
+    remember(key, result);
+    return result;
+  }
   const layout = await (await layoutEngine()).layout({
     id: "servicemap-topology",
     layoutOptions: {
       "elk.algorithm": "layered",
-      "elk.direction": "RIGHT",
+      "elk.direction": vertical ? "DOWN" : "RIGHT",
       "elk.edgeRouting": "ORTHOGONAL",
       "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
       "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
       "elk.spacing.nodeNode": "44",
-      "elk.layered.spacing.nodeNodeBetweenLayers": "110",
+      "elk.layered.spacing.nodeNodeBetweenLayers": vertical ? "62" : "74",
       // Keep parallel orthogonal routes apart instead of stacking them into one "comb".
       "elk.spacing.edgeEdge": "16",
       "elk.layered.spacing.edgeEdgeBetweenLayers": "16",

@@ -1,0 +1,170 @@
+/* Finish for the list and form workspaces, then the smaller screens for all of them. */
+
+/* ── Incidents ──────────────────────────────────────────────────────── */
+.incident-workspace { grid-template-columns: minmax(320px, .72fr) minmax(0, 1.28fr); }
+.review-filters label { gap: 6px; font-size: var(--fs-md); }
+.incident-list-panel .review-filters { grid-template-columns: minmax(0, 1fr) 132px; }
+.incident-card { gap: 6px; padding: 14px 16px; border-color: transparent; background: var(--surface-2); }
+.incident-card:is(.open, .acknowledged) { box-shadow: none; }
+.incident-card[aria-current="true"] { border-color: var(--accent); }
+.incident-card strong { font-size: 16px; }
+.incident-card small { color: var(--text-2); font-size: var(--fs-md); }
+.incident-card-top { font-size: var(--fs-sm); letter-spacing: 0; text-transform: none; }
+.severity::first-letter, .incident-figures dd::first-letter { text-transform: uppercase; }
+.incident-detail-panel { padding: 24px 26px; }
+.incident-head { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
+.incident-head h3 { margin: 0; font-size: 21px; font-stretch: 106%; letter-spacing: -.015em; }
+.incident-detail-panel .muted.compact { margin: 0; font-size: var(--fs-base); }
+.incident-actions { margin: 18px 0 20px; }
+.facts { gap: 0; }
+.facts details { margin-top: 18px; }
+.facts details > :not(summary) { display: block; margin: 8px 0 0 20px; }
+.incident-figures, .change-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 1px; margin: 0 0 14px; overflow: hidden; border-radius: var(--radius-md); background: var(--line); }
+.incident-figures > div, .change-figures > div { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; background: var(--surface-2); }
+.incident-figures dd { font-size: 16px; font-weight: 560; }
+.facts .incident-next { color: var(--text-2); }
+.impact-tree { gap: 0; padding: 0; border: 0; }
+.impact-tree button { position: relative; display: grid; grid-template-columns: 18px minmax(0, max-content) max-content minmax(0, 1fr); align-items: center; justify-content: start; gap: 10px; min-height: 40px; margin-left: calc(var(--depth) * 27px); padding: 6px 10px; border: 0; background: transparent; }
+.impact-tree button:first-child { color: var(--text); }
+/* The elbow shows through which service the failure arrived. */
+.impact-tree button:not(:first-child)::before { content: ""; position: absolute; top: -8px; left: -9px; width: 14px; height: 28px; border-bottom: 1.5px solid rgba(226, 232, 238, .26); border-left: 1.5px solid rgba(226, 232, 238, .26); border-bottom-left-radius: 6px; }
+.impact-tree .impact-name { font-weight: 560; }
+.impact-tree small { color: var(--text-3); font-size: var(--fs-md); }
+.impact-tree button:first-child small { color: var(--bad); }
+.impact-tree button > .status-icon { opacity: 1; }
+.impact-tree .lucide-circle-x { color: var(--bad); }
+.impact-tree .lucide-triangle-alert { color: var(--warn); }
+.impact-tree .lucide-circle-check { color: var(--ok); }
+.note-disclosure { margin: 12px 0 0; }
+.note-disclosure > summary { font-size: var(--fs-md); }
+.timeline { margin-top: 4px; }
+.timeline-row { min-height: 50px; }
+.timeline-row:last-child { min-height: 0; }
+.timeline-row strong { font-size: var(--fs-base); font-weight: 500; }
+
+/* ── Services ───────────────────────────────────────────────────────── */
+.table-panel { padding: 18px 0 6px; overflow: hidden; }
+.table-panel > :is(.table-toolbar, .inventory-tools, .bulk-bar) { margin-left: 22px; margin-right: 22px; }
+.table-toolbar { align-items: end; gap: 12px; margin-bottom: 10px; }
+.table-toolbar > label { flex: 0 1 180px; font-size: var(--fs-md); }
+.table-toolbar input, .table-toolbar select { height: 38px; margin-top: 6px; }
+.table-toolbar > button { height: 38px; }
+.inventory-tools { margin: 0 0 16px; }
+.inventory-tools select { width: 210px; margin: 0; }
+.inventory-tools button, .inventory-tools select { height: 34px; padding-block: 0; font-size: var(--fs-md); }
+.inventory-tools .checkbox-field { margin-left: auto; gap: 9px; }
+.service-table { border: 0; border-radius: 0; }
+.service-table > .service-row-wrap { gap: 4px; padding-left: 22px; padding-right: 10px; }
+.service-table > .service-row-wrap:first-child { border-top: 1px solid var(--line); background: transparent; }
+.service-table-head { font-size: var(--fs-sm); font-weight: 500; letter-spacing: 0; text-transform: none; }
+.service-table-row { min-height: 56px; padding: 9px 12px; font-weight: 400; }
+.service-table-row span { font-size: var(--fs-md); }
+.service-table-row strong { font-size: 14.5px; font-weight: 560; }
+.service-table-row small { margin-top: 1px; font-size: var(--fs-sm); }
+.service-table-row small.crit-critical { color: var(--accent-strong); }
+.service-table-row small::first-letter { text-transform: uppercase; }
+.service-table-row:hover:not(:disabled) { background: transparent; }
+.service-row-wrap:not(:first-child):hover { background: var(--surface-2); }
+.service-row-wrap:has(.service-table-row[aria-pressed="true"]) { background: var(--surface-3); box-shadow: none; }
+.service-table-row > [class^="status-"] { font-weight: 540; }
+.table-panel .empty-inline { padding: 28px 22px; }
+.bulk-bar { border: 0; border-radius: var(--radius-md); background: var(--surface-3); }
+@media (width > 1000px) {
+  .service-table :is(.service-table-head, .service-table-row) > :nth-child(n + 6) { text-align: right; font-variant-numeric: normal; }
+}
+
+/* ── Detection, changes, activity, configuration, settings ──────────── */
+.discovery-panel, .config-panel { min-height: 0; }
+.discovery-panel { max-width: none; }
+.config-panel { max-width: 1120px; }
+.discovery-panel .field-row { gap: 14px; margin-bottom: 14px; }
+.discovery-panel .button-row { margin-bottom: 4px; }
+:is(.discovery-callout, .probe-safety-callout) { padding: 14px 16px; font-size: var(--fs-md); }
+.probe-safety-callout .button-row { margin: 6px 0 0; }
+.discovery-summary div, .coverage-breakdown div { border: 0; background: var(--surface-2); }
+.discovery-summary span, .coverage-breakdown span { font-size: var(--fs-sm); letter-spacing: 0; text-transform: none; }
+.suggestion-card, .docker-card, .change-card, .observation-row { border-color: transparent; background: var(--surface-2); }
+.suggestion-card { padding: 16px; }
+.change-figures { margin: 16px 0; }
+.change-figures dd { font-size: 24px; font-weight: 480; letter-spacing: -.02em; line-height: 1.2; font-variant-numeric: normal; }
+.change-figures > div { flex-direction: column-reverse; justify-content: flex-end; }
+.snapshot-picker { margin: 0 0 8px; font-size: var(--fs-md); }
+.demo-scope-note { margin-top: 0; }
+.activity-day h3 { padding: 4px 0 8px; font-size: var(--fs-base); font-weight: 560; }
+.activity-day h3::first-letter { text-transform: uppercase; }
+.activity-list { border: 0; border-radius: 0; }
+.activity-list li.activity-row { grid-template-columns: 48px 30px minmax(0, 1fr) auto; gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); border-bottom: 0; }
+.activity-row .activity-icon { width: 30px; height: 30px; border: 0; border-radius: var(--radius-md); background: var(--surface-2); }
+.activity-row time { font-size: var(--fs-md); }
+.activity-text strong { font-size: var(--fs-base); }
+.activity-message { color: var(--text-2); font-size: var(--fs-md); }
+.config-panel textarea { min-height: 340px; padding: 14px 16px; font-size: 13px; line-height: 1.65; }
+.config-panel > fieldset { margin: 0; }
+.config-export { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.settings-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); gap: 16px; align-items: start; }
+.settings-form { gap: 0; max-width: none; }
+.settings-form > label:not(.checkbox-field) { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); align-items: center; gap: 4px 24px; padding: 14px 0; border-top: 1px solid var(--line); color: var(--text); font-size: var(--fs-base); }
+.settings-form > label:not(.checkbox-field) > :is(input, select) { margin: 0; }
+.settings-form small { grid-column: 2; font-size: var(--fs-md); line-height: 1.45; }
+.settings-form > .checkbox-field { width: 100%; padding: 14px 0; color: var(--text); font-size: var(--fs-base); }
+.settings-form > label + .checkbox-field { border-top: 1px solid var(--line); }
+.settings-form > .button-row { padding-top: 16px; border-top: 1px solid var(--line); }
+.settings-panel .backup-list { gap: 0; max-width: none; margin-top: 14px; }
+.settings-panel .backup-list li { padding: 12px 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; }
+.settings-panel > .button-row { margin-top: 14px; }
+
+/* ── Smaller screens ────────────────────────────────────────────────── */
+@media (max-width: 1399px) {
+  :root { --rail-w: 88px; --stage-pad: 18px; }
+  .rail { padding: 12px 7px; }
+  .rail button { gap: 4px; min-height: 54px; padding: 7px 0 6px; }
+  .rail-label { font-size: var(--fs-xs); }
+  .rail-badge { min-width: 0; border-radius: 50%; background: var(--bad); line-height: 0; }
+}
+@media (max-width: 1120px) {
+  .incident-workspace, .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .overview-grid > *, .overview-grid > :is(.coverage-overview, .discovery-overview, .operations) { grid-column: span 3; grid-row: auto; }
+  .overview-grid > :is(.overview-lead, .overview-incident) { grid-column: 1 / -1; }
+}
+@media (max-width: 1000px) {
+  .service-table { gap: 10px; padding: 0 16px 12px; }
+  .service-table > .service-row-wrap, .service-table > .service-row-wrap:first-child { padding: 0 4px 0 14px; border: 0; border-radius: var(--radius-md); background: var(--surface-2); }
+  .service-table > .service-row-wrap:first-child { background: none; }
+}
+@media (max-width: 760px) {
+  :root { --header-h: 56px; --stage-pad: 14px; }
+  .page-head { flex-wrap: wrap; align-items: flex-start; margin: 4px 0 16px; }
+  .page-head h2 { font-size: 22px; }
+  .page-head-actions, .page-head-actions > label, .page-head-actions select { width: 100%; }
+  .page-head-actions > button { flex: 1; min-height: 44px; }
+  .page-head-actions select { min-height: 44px; font-size: 16px; }
+  .panel-section { padding: 16px; }
+  .overview-grid > *, .overview-grid > :is(.overview-lead, .overview-incident, .coverage-overview, .discovery-overview, .operations) { grid-column: 1 / -1; padding: 16px; }
+  .summary-cards button:nth-child(n) { border: 0; }
+  .table-panel { padding: 16px 0 4px; }
+  .table-panel > :is(.table-toolbar, .inventory-tools, .bulk-bar) { margin-left: 16px; margin-right: 16px; }
+  .table-toolbar > button { flex: 1; height: 44px; }
+  .inventory-tools select { flex: 1 1 100%; width: 100%; }
+  .inventory-tools button, .inventory-tools select { height: 44px; }
+  .inventory-tools button { flex: 1; }
+  .inventory-tools .checkbox-field { min-height: 44px; margin-left: 0; }
+  .service-table > .service-row-wrap:last-of-type { border: 0; }
+  .incident-detail-panel { padding: 18px 16px; }
+  .impact-tree button { grid-template-columns: 18px minmax(0, 1fr); gap: 1px 10px; min-height: 48px; margin-left: calc(var(--depth) * 18px); }
+  .impact-tree small { grid-column: 2; }
+  .impact-tree button:not(:first-child)::before { left: -3px; width: 10px; }
+  .event-row { grid-template-columns: 10px minmax(0, 1fr); gap: 2px 12px; }
+  .event-row time { grid-column: 2; }
+  .settings-form > label:not(.checkbox-field) { grid-template-columns: minmax(0, 1fr); }
+  .settings-form small { grid-column: 1; }
+  .config-export { width: 100%; margin: 6px 0 0; }
+  .activity-list li.activity-row { grid-template-columns: 42px 30px minmax(0, 1fr); }
+  .strip-drawer .demo-walkthrough { align-items: stretch; }
+}
+
+.presentation .node-foot, .presentation .node-head .node-kicker { font-size: 13px; }
+.presentation .section-title { font-size: var(--fs-md); }
+
+/* Form groups get a sentence-case title like every other heading. */
+fieldset legend { padding: 0 6px; color: var(--text-2); font-size: var(--fs-md); font-weight: 540; letter-spacing: 0; text-transform: none; }
+fieldset { border-color: var(--line-strong); border-radius: var(--radius-md); }
